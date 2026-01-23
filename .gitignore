@@ -1,0 +1,26 @@
+node_modules/
+.npm/
+.pnp/
+.pnp.js
+
+# Build outputs
+/dist/
+/apps/api/dist/
+/apps/web/.next/
+/apps/web/out/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Env files
+.env
+.env.*
+
+# OS files
+.DS_Store
+
+# IDE
+.vscode/
+.idea/

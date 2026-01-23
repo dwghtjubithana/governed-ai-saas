@@ -1,0 +1,792 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  // extensions = [vector]  // Uncomment when pgvector is installed
+}
+
+enum Plan {
+  free
+  starter
+  pro
+  enterprise
+}
+
+enum Role {
+  owner
+  admin
+  member
+}
+
+// System-wide user role (for admin access)
+enum UserRole {
+  user
+  admin
+  super_admin
+}
+
+enum ProjectStatus {
+  active
+  paused
+  completed
+  archived
+}
+
+enum TurnStatus {
+  queued
+  executing
+  completed
+  failed
+  rolled_back
+  timeout
+}
+
+enum ActorType {
+  user
+  system
+  agent
+}
+
+enum UsageType {
+  turn
+  token
+  validation
+  artifact
+}
+
+enum ApprovalType {
+  phase_transition
+  convergence
+  rollback
+  execution
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  changes_requested
+  expired
+}
+
+enum ProposalStatus {
+  draft
+  pending_review
+  accepted
+  rejected
+}
+
+enum ArtifactStorageType {
+  db
+  s3
+}
+
+enum GroundingStatus {
+  pass
+  fail
+}
+
+// Phase 2: Autonomous Orchestration Enums
+// Expanded project types to support diverse use cases
+enum ProjectType {
+  // Technology
+  software_development  // Apps, websites, APIs, tools, automation
+  data_engineering      // Data pipelines, ETL, analytics infrastructure
+
+  // Business & Finance
+  business_strategy     // Business plans, market analysis, go-to-market
+  finance_analysis      // Financial modeling, investment analysis, forecasting
+  trading_analysis      // Market analysis, trading strategies, risk assessment
+
+  // Professional Services
+  legal                 // Contracts, compliance, audits, regulations
+  consulting            // Advisory, recommendations, assessments
+  operations            // Process improvement, SOPs, administration
+
+  // Knowledge Work
+  research              // Academic research, investigation, reports
+  education             // Courses, training materials, curricula
+
+  // Creative
+  creative              // Writing, content, design, marketing
+  marketing             // Campaigns, branding, go-to-market content
+
+  // Catch-all
+  hybrid                // Projects spanning multiple categories
+}
+
+enum WorkflowPhase {
+  classification
+  research
+  brainstorm
+  planning
+  execution
+  delivery
+  complete
+  failed
+  paused
+  quality_blocked         // Workflow blocked due to quality gate failure - requires fixes before proceeding
+  waiting_clarification   // Workflow paused waiting for user clarification on ambiguous requirements
+}
+
+enum WorkflowStatus {
+  running
+  paused
+  queued
+  failed
+  complete
+  quality_blocked
+  waiting_clarification
+}
+
+enum DebateStatus {
+  active
+  consensus_reached
+  tiebreaker_used
+  failed
+}
+
+// Phase 7.7: Hierarchical Task Decomposition
+enum TaskStatus {
+  pending
+  blocked
+  in_progress
+  completed
+  failed
+  retry_queued
+}
+
+enum TaskType {
+  feature       // High-level feature (can have subtasks)
+  component     // Component/module level
+  file          // Single file generation
+  validation    // Test/validation task
+  integration   // Integration/glue code
+  documentation // Documentation generation
+}
+
+// ============================================================================
+// Phase 7: Learning & Adaptation Enums
+// ============================================================================
+
+enum ExplanationDetail {
+  brief
+  detailed
+}
+
+enum DocumentationLevel {
+  minimal
+  standard
+  comprehensive
+}
+
+enum FeedbackCategory {
+  quality
+  speed
+  accuracy
+  relevance
+  documentation
+  code_quality
+  general
+}
+
+enum LearningCategory {
+  best_practice
+  anti_pattern
+  domain_knowledge
+  user_preference
+  tool_usage
+}
+
+enum LearningSource {
+  debate_outcome
+  feedback_positive
+  feedback_negative
+  reflection
+  grounding_pass
+}
+
+// ============================================================================
+// Admin & Tenant Management Enums
+// ============================================================================
+
+enum OrganizationStatus {
+  active
+  suspended
+  banned
+}
+
+enum FeatureFlagStatus {
+  enabled
+  disabled
+  percentage
+}
+
+// ============================================================================
+// System Settings (for maintenance mode, feature flags, etc.)
+// ============================================================================
+
+model SystemSettings {
+  id        String   @id @default("singleton")
+
+  // Maintenance mode
+  maintenanceMode    Boolean  @default(false)
+  maintenanceMessage String?
+  maintenanceEndTime DateTime?
+
+  // Global settings
+  allowNewRegistrations Boolean @default(true)
+  allowNewOrganizations Boolean @default(true)
+
+  // LLM Provider Configuration
+  anthropicEnabled      Boolean  @default(true)
+  openaiEnabled         Boolean  @default(true)
+  geminiEnabled         Boolean  @default(false)
+  anthropicApiKey       String?
+  openaiApiKey          String?
+  geminiApiKey          String?
+  loadBalancingEnabled  Boolean  @default(false)
+  lbWeightAnthropic     Int      @default(34)
+  lbWeightOpenai        Int      @default(33)
+  lbWeightGemini        Int      @default(33)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model FeatureFlag {
+  id          String            @id @default(uuid())
+  key         String            @unique
+  name        String
+  description String?
+  status      FeatureFlagStatus @default(disabled)
+  percentage  Int?              // For percentage rollouts (0-100)
+
+  // Targeting
+  enabledForPlans   Plan[]      // Enable for specific plans
+  enabledForOrgs    String[]    // Enable for specific org IDs
+  enabledForUsers   String[]    // Enable for specific user IDs
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model ImpersonationSession {
+  id             String   @id @default(uuid())
+  adminId        String   // The admin doing the impersonation
+  targetUserId   String   // The user being impersonated
+  targetOrgId    String?  // The organization context
+  reason         String   // Why the impersonation is happening
+
+  startedAt      DateTime @default(now())
+  endedAt        DateTime?
+
+  admin          User     @relation("ImpersonationAdmin", fields: [adminId], references: [id])
+  targetUser     User     @relation("ImpersonationTarget", fields: [targetUserId], references: [id])
+
+  @@index([adminId])
+  @@index([targetUserId])
+}
+
+model Organization {
+  id        String               @id @default(uuid())
+  name      String
+  slug      String               @unique
+  plan      Plan                 @default(free)
+  status    OrganizationStatus   @default(active)
+
+  // Suspension details
+  suspendedAt    DateTime?
+  suspendedBy    String?        // Admin user ID who suspended
+  suspensionReason String?
+
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+
+  members     OrganizationMember[]
+  projects    Project[]
+  auditEvents AuditEvent[]
+  usage       UsageRecord[]
+  learnings   Learning[]
+}
+
+model User {
+  id           String               @id @default(uuid())
+  email        String               @unique
+  passwordHash String
+  name         String
+  role         UserRole             @default(user)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  memberships OrganizationMember[]
+  createdProjects Project[]         @relation("ProjectCreator")
+  createdTurns    Turn[]            @relation("TurnCreator")
+  auditEvents     AuditEvent[]      @relation("AuditActor")
+  refreshTokens  RefreshToken[]
+  approvalsRequested Approval[]     @relation("ApprovalRequester")
+  approvalsApproved Approval[]      @relation("ApprovalApprover")
+  proposalsCreated  Proposal[]      @relation("ProposalCreator")
+  proposalsReviewed Proposal[]      @relation("ProposalReviewer")
+  preferences    UserPreferences?
+  feedback       Feedback[]
+  impersonationsAsAdmin  ImpersonationSession[] @relation("ImpersonationAdmin")
+  impersonationsAsTarget ImpersonationSession[] @relation("ImpersonationTarget")
+}
+
+model OrganizationMember {
+  id             String       @id @default(uuid())
+  organizationId String
+  userId         String
+  role           Role         @default(member)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+
+  @@unique([organizationId, userId])
+}
+
+model Project {
+  id               String        @id @default(uuid())
+  organizationId   String
+  name             String
+  description      String?
+  intent           String
+  currentPhase     Int           @default(0)
+  currentTurnNumber Int          @default(0)
+  status           ProjectStatus @default(active)
+  createdById      String
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  createdBy    User         @relation("ProjectCreator", fields: [createdById], references: [id])
+  turns        Turn[]
+  auditEvents  AuditEvent[]
+  usage        UsageRecord[]
+  approvals    Approval[]
+  proposals    Proposal[]
+  artifacts    Artifact[]
+  attachments  ProjectAttachment[]
+  groundingValidations GroundingValidation[]
+  workflow     Workflow?
+}
+
+model ProjectAttachment {
+  id          String   @id @default(uuid())
+  projectId   String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  storageKey  String
+  description String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model Turn {
+  id          String     @id @default(uuid())
+  projectId   String
+  turnNumber  Int
+  phase       Int
+  objective   String
+  agentName   String
+  status      TurnStatus @default(queued)
+  manifest    Json?
+  startedAt   DateTime?
+  completedAt DateTime?
+  durationMs  Int?
+  createdById String
+  createdAt   DateTime   @default(now())
+
+  project           Project @relation(fields: [projectId], references: [id])
+  createdBy         User    @relation("TurnCreator", fields: [createdById], references: [id])
+  usage             UsageRecord[]
+  routingDecision   RoutingDecision?
+  artifactVersions  ArtifactVersion[]
+  groundingValidations GroundingValidation[]
+  agentMessages     AgentMessage[]
+
+  @@index([projectId])
+}
+
+model Approval {
+  id            String         @id @default(uuid())
+  projectId     String
+  type          ApprovalType
+  status        ApprovalStatus @default(pending)
+  requestedById String
+  approverId    String?
+  reason        String?
+  signature     String?
+  metadata      Json?
+  createdAt     DateTime       @default(now())
+  decidedAt     DateTime?
+
+  project     Project @relation(fields: [projectId], references: [id])
+  requestedBy User    @relation("ApprovalRequester", fields: [requestedById], references: [id])
+  approver    User?   @relation("ApprovalApprover", fields: [approverId], references: [id])
+
+  @@index([projectId])
+  @@index([status])
+}
+
+model Proposal {
+  id           String         @id @default(uuid())
+  projectId    String
+  title        String
+  summary      String?
+  content      Json?
+  status       ProposalStatus @default(draft)
+  createdById  String
+  reviewedById String?
+  createdAt    DateTime       @default(now())
+  reviewedAt   DateTime?
+
+  project    Project @relation(fields: [projectId], references: [id])
+  createdBy  User    @relation("ProposalCreator", fields: [createdById], references: [id])
+  reviewedBy User?   @relation("ProposalReviewer", fields: [reviewedById], references: [id])
+
+  @@index([projectId])
+  @@index([status])
+}
+
+model Artifact {
+  id          String              @id @default(uuid())
+  projectId   String
+  path        String
+  storageType ArtifactStorageType @default(db)
+  createdAt   DateTime            @default(now())
+
+  project  Project          @relation(fields: [projectId], references: [id])
+  versions ArtifactVersion[]
+
+  @@unique([projectId, path])
+  @@index([projectId])
+}
+
+model ArtifactVersion {
+  id         String   @id @default(uuid())
+  artifactId String
+  turnId     String?
+  checksum   String
+  sizeBytes  Int
+  version    Int
+  content    Bytes?   // Content stored in DB when not using S3
+  createdAt  DateTime @default(now())
+
+  artifact Artifact @relation(fields: [artifactId], references: [id])
+  turn     Turn?    @relation(fields: [turnId], references: [id])
+
+  @@unique([artifactId, version])
+  @@index([turnId])
+}
+
+model GroundingValidation {
+  id        String          @id @default(uuid())
+  projectId String
+  turnId    String
+  status    GroundingStatus
+  report    Json
+  createdAt DateTime        @default(now())
+
+  project Project @relation(fields: [projectId], references: [id])
+  turn    Turn    @relation(fields: [turnId], references: [id])
+
+  @@index([projectId])
+  @@index([turnId])
+}
+
+model RoutingDecision {
+  id         String   @id @default(uuid())
+  turnId     String   @unique
+  agent      String
+  confidence Float?
+  rationale  String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  turn Turn @relation(fields: [turnId], references: [id])
+}
+
+model AuditEvent {
+  id            String    @id @default(uuid())
+  organizationId String
+  projectId     String?
+  action        String
+  actorId       String?
+  actorType     ActorType
+  resourceType  String?
+  resourceId    String?
+  metadata      Json
+  timestamp     DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  project      Project?     @relation(fields: [projectId], references: [id])
+  actor        User?        @relation("AuditActor", fields: [actorId], references: [id])
+
+  @@index([organizationId])
+  @@index([projectId])
+}
+
+model UsageRecord {
+  id             String    @id @default(uuid())
+  organizationId String
+  projectId      String?
+  turnId         String?
+  type           UsageType
+  quantity       Int
+  provider       String?
+  model          String?
+  metadata       Json
+  timestamp      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  project      Project?     @relation(fields: [projectId], references: [id])
+  turn         Turn?        @relation(fields: [turnId], references: [id])
+
+  @@index([organizationId])
+  @@index([projectId])
+  @@index([turnId])
+  @@index([provider])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}
+
+// ============================================================================
+// Phase 2: Autonomous Orchestration Models
+// ============================================================================
+
+model Workflow {
+  id                  String        @id @default(uuid())
+  projectId           String        @unique
+  type                ProjectType
+  currentPhase        WorkflowPhase @default(classification)
+  status              WorkflowStatus @default(running)
+  teamConfig          Json          // Team composition and settings
+  phaseHistory        Json[]        // Array of completed phase summaries
+  tokenBudget         Int           @default(100000) // Max tokens for entire workflow
+  tokensUsed          Int           @default(0)
+  errorCount          Int           @default(0)
+  maxRetries          Int           @default(3)
+  budgetAcknowledged  Boolean       @default(false) // User acknowledged budget exceeded
+  qualityMode         Boolean       @default(false) // Use more agents/rounds for better results
+  pendingClarification Json?        // Stores pending clarification question when workflow is waiting
+  startedAt           DateTime      @default(now())
+  completedAt         DateTime?
+  failedAt            DateTime?
+  failureReason       String?
+  reflection          Json?         // Workflow reflection summary (Phase 7)
+
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  checkpoints Checkpoint[]
+  debates     Debate[]
+  feedback    Feedback[]
+  learnings   Learning[]
+  tasks       WorkflowTask[] // Phase 7.7: Hierarchical task decomposition
+
+  @@index([currentPhase])
+  @@index([status])
+  @@index([type])
+}
+
+model Checkpoint {
+  id           String        @id @default(uuid())
+  workflowId   String
+  phase        WorkflowPhase
+  summary      Json          // Compressed summary for context window
+  fullState    Json          // Complete state stored in DB
+  resumePrompt String        @db.Text // Prompt to resume from this point
+  artifactIds  String[]      // References to artifacts created in this phase
+  tokensUsed   Int           @default(0)
+  createdAt    DateTime      @default(now())
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@index([phase])
+}
+
+model Debate {
+  id          String       @id @default(uuid())
+  workflowId  String
+  topic       String
+  phase       WorkflowPhase
+  status      DebateStatus @default(active)
+  maxRounds   Int          @default(5)
+  currentRound Int         @default(0)
+  participants Json        // Array of agent names participating
+  outcome     Json?        // Final decision and rationale
+  createdAt   DateTime     @default(now())
+  completedAt DateTime?
+
+  workflow Workflow       @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  messages AgentMessage[]
+
+  @@index([workflowId])
+  @@index([status])
+}
+
+model AgentMessage {
+  id          String    @id @default(uuid())
+  debateId    String?
+  turnId      String?
+  agentName   String    // e.g., "Visionary", "Realist", "Architect"
+  agentRole   String    // e.g., "brainstorm", "development", "research"
+  content     String    @db.Text
+  replyToId   String?   // ID of message this is replying to
+  position    String?   // For debates: "for", "against", "neutral", "compromise"
+  confidence  Float?    // Agent's confidence in their statement (0-1)
+  tokensUsed  Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  debate  Debate?        @relation(fields: [debateId], references: [id], onDelete: Cascade)
+  turn    Turn?          @relation(fields: [turnId], references: [id], onDelete: Cascade)
+  replyTo AgentMessage?  @relation("MessageReplies", fields: [replyToId], references: [id])
+  replies AgentMessage[] @relation("MessageReplies")
+
+  @@index([debateId])
+  @@index([turnId])
+  @@index([agentName])
+}
+
+// ============================================================================
+// Phase 7: Learning & Adaptation Models
+// ============================================================================
+
+model UserPreferences {
+  id                  String             @id @default(uuid())
+  userId              String             @unique
+  explanationDetail   ExplanationDetail  @default(detailed)
+  preferredLanguages  String[]
+  preferredFrameworks String[]
+  qualityVsSpeed      Float              @default(0.7) // 0 = speed, 1 = quality
+  documentationLevel  DocumentationLevel @default(standard)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Feedback {
+  id         String           @id @default(uuid())
+  userId     String
+  workflowId String
+  rating     Int              // 1-5
+  category   FeedbackCategory
+  comment    String?          @db.Text
+  metadata   Json             @default("{}")
+  createdAt  DateTime         @default(now())
+
+  user     User     @relation(fields: [userId], references: [id])
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@index([userId])
+}
+
+model Learning {
+  id             String           @id @default(uuid())
+  organizationId String
+  workflowId     String?
+  category       LearningCategory
+  content        String           @db.Text
+  embedding      String?                       @db.Text // TODO: Change to Unsupported("vector(1536)")? when pgvector is installed
+  sourceType     LearningSource
+  confidence     Float            @default(0.5)
+  usageCount     Int              @default(0)
+  lastUsedAt     DateTime?
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  workflow     Workflow?    @relation(fields: [workflowId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([workflowId])
+  @@index([category])
+}
+
+model AgentConfidence {
+  id           String   @id @default(uuid())
+  agentName    String
+  domain       String
+  confidence   Float    @default(0.5)
+  successCount Int      @default(0)
+  failureCount Int      @default(0)
+  updatedAt    DateTime @default(now())
+
+  @@unique([agentName, domain])
+  @@index([agentName])
+  @@index([domain])
+}
+
+// ============================================================================
+// Phase 7.7: Hierarchical Task Decomposition
+// ============================================================================
+
+model WorkflowTask {
+  id              String     @id @default(uuid())
+  workflowId      String
+  parentTaskId    String?    // For hierarchy - null means root task
+  phase           WorkflowPhase
+  title           String
+  description     String     @db.Text
+  type            TaskType
+  status          TaskStatus @default(pending)
+  priority        Int        @default(0)  // Lower = higher priority
+  depth           Int        @default(0)  // Depth in hierarchy (0 = root)
+
+  // Dependencies (IDs of tasks this depends on)
+  dependsOn       String[]
+
+  // Estimation
+  estimatedTokens Int        @default(1000)
+  actualTokens    Int?
+
+  // Execution
+  assignedAgent   String?    // Agent assigned to execute this task
+  output          String?    @db.Text  // Task result/output
+  artifacts       String[]   // File paths or artifact IDs produced
+
+  // Metadata
+  metadata        Json       @default("{}")
+  errorMessage    String?
+  retryCount      Int        @default(0)
+  maxRetries      Int        @default(3)
+
+  // Timestamps
+  createdAt       DateTime   @default(now())
+  startedAt       DateTime?
+  completedAt     DateTime?
+
+  // Relations
+  workflow        Workflow   @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  parentTask      WorkflowTask? @relation("TaskHierarchy", fields: [parentTaskId], references: [id])
+  subtasks        WorkflowTask[] @relation("TaskHierarchy")
+
+  @@index([workflowId])
+  @@index([parentTaskId])
+  @@index([status])
+  @@index([phase])
+  @@index([type])
+}
