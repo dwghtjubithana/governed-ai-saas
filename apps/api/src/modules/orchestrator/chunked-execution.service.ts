@@ -338,7 +338,9 @@ RULES:
 - Every element that JS needs to select MUST be in the elements list
 - Every user interaction MUST be in the interactions list
 - Be thorough - include ALL elements needed for the full functionality
-- Think about what the user described and list EVERY element needed`;
+- Think about what the user described and list EVERY element needed
+- Only include files and UI elements implied by the FILES TO BE GENERATED list
+- Output JSON ONLY (no markdown, no trailing commas, double quotes only)`;
     }
 
     // For API, fullstack, script, and library projects
@@ -369,7 +371,9 @@ RULES:
 - Every cross-file import MUST be covered: if file A imports from file B, both must agree on the export name
 - Include ALL functions, classes, and constants that are used across files
 - Shared data structures (objects passed between functions) MUST be in sharedTypes
-- Be thorough - include EVERY function that another file will call`;
+- Be thorough - include EVERY function that another file will call
+- Only include files listed in FILES TO BE GENERATED
+- Output JSON ONLY (no markdown, no trailing commas, double quotes only)`;
   }
 
   /**
@@ -1001,9 +1005,13 @@ RULES:
         'Please provide the COMPLETE file content. Do NOT use ellipsis (...) or TODO markers.\n';
       retryPrompt +=
         'Include ALL the code needed - do not skip or abbreviate any sections.\n';
+      retryPrompt +=
+        'Output ONLY the file content (no commentary, no markdown, no code fences).\n';
     } else {
       retryPrompt +=
         'Please provide COMPLETE, working code. Do not use placeholders or ellipsis.\n';
+      retryPrompt +=
+        'Output ONLY the file content (no commentary, no markdown, no code fences).\n';
     }
 
     return retryPrompt;
@@ -1056,6 +1064,7 @@ REQUIREMENTS:
 6. Include ALL elements needed for the full functionality - every button, input, display, and container
 7. Ensure every tag is properly closed (no unclosed <div>, <span>, etc.)
 8. Add meaningful placeholder text and labels for user-facing elements
+9. Do NOT add external libraries or assets unless explicitly required by the project intent
 ${userInstructionsSection}
 OUTPUT: Only the HTML code, nothing else. Start with <!DOCTYPE html>`,
         context: `Project: ${projectIntent}\n\nGenerate the complete HTML structure following the interface contract precisely.${contractSection}${userInstructionsSection}`,
@@ -1092,6 +1101,7 @@ REQUIREMENTS:
 5. Add hover states and transitions for interactive elements (buttons, links)
 6. Ensure the layout matches the structure described in the interface contract
 7. Do NOT create styles for elements that don't exist in the HTML
+8. Avoid external assets unless explicitly required (no new fonts/images)
 ${userInstructionsSection}
 OUTPUT: Only the CSS code, nothing else. Start with :root { variables } then your CSS rules.`,
         context: cssContext + userInstructionsSection,
@@ -1134,6 +1144,7 @@ REQUIREMENTS:
 6. Implement complete business logic - no placeholder functions
 7. Handle edge cases (division by zero, empty inputs, invalid data)
 8. Do NOT use querySelector with IDs that don't exist in the HTML
+9. Do NOT introduce external dependencies unless explicitly required by the intent
 ${userInstructionsSection}
 OUTPUT: Only the JavaScript code, nothing else. Start with document.addEventListener('DOMContentLoaded', ...) or your JavaScript code.`,
         context: jsContext + userInstructionsSection,
@@ -1185,6 +1196,7 @@ REQUIREMENTS:
 4. Include all necessary imports - verify import names match what the source file actually exports
 5. Write clean, complete, working code - no placeholders or TODO markers
 6. Make it production-ready with proper error handling
+7. Do NOT add new dependencies unless explicitly required by the intent
 ${userInstructionsSection}
 OUTPUT: Only the TypeScript code, nothing else.`,
         context: tsContext + userInstructionsSection,
@@ -1225,6 +1237,7 @@ REQUIREMENTS:
 4. Write complete, working code - no placeholders, no pass statements, no TODO markers
 5. Handle errors appropriately (try/except where needed)
 6. Follow PEP 8 style conventions
+7. Do NOT add new dependencies unless explicitly required by the intent
 ${userInstructionsSection}
 OUTPUT: Only the Python code, nothing else.`,
         context: pyContext + userInstructionsSection,
@@ -1245,6 +1258,7 @@ REQUIREMENTS:
 2. If this file is referenced by other files, use the EXACT names from the interface contract
 3. Make it complete and production-ready
 4. Follow best practices for this file type
+5. Do NOT add external dependencies unless explicitly required by the intent
 ${userInstructionsSection}
 OUTPUT: Only the file content, nothing else.`,
       context:

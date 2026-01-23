@@ -1202,6 +1202,7 @@ RECENT OUTPUT:
 ${phaseOutput.substring(0, 2000)}
 
 Analyze if there are any critical ambiguities or decisions that should be clarified with the user BEFORE proceeding.
+Respond in the same language as the PROJECT INTENT.
 
 ONLY flag for clarification if:
 1. There's a major architectural decision that could go multiple ways
@@ -1215,18 +1216,22 @@ DO NOT flag for clarification for:
 3. Obvious technical choices
 4. Things that can be changed later easily
 
+OUTPUT RULES:
+- Return ONLY valid JSON (no markdown, no commentary, no code fences)
+- Use double quotes for all keys/strings
+- If no clarification is needed, return {"needsClarification": false}
+
 Respond with JSON:
 {
   "needsClarification": true/false,
-  "question": "Clear question for the user",
+  "question": "Clear, concise question for the user",
   "options": [
     {"id": "opt1", "label": "Option 1", "description": "Brief explanation"},
     {"id": "opt2", "label": "Option 2", "description": "Brief explanation"}
   ],
-  "context": "Why this decision matters"
+  "context": "Why this decision matters and impact on outcome"
 }
-
-If no clarification needed: {"needsClarification": false}`;
+`;
 
       const result = await this.agentExecutor.executeAgentByName(
         'Reviewer',
@@ -2634,6 +2639,7 @@ CRITICAL RULES:
 4. DO NOT wrap output in code fences or markdown
 5. The raw output becomes the new file, so output ONLY valid file content
 6. If the user asks to "check" or "verify" - still apply any fixes needed
+7. Preserve existing formatting and structure unless the change requires otherwise
 
 WRONG OUTPUT (never do this):
 \`\`\`json
@@ -2710,6 +2716,12 @@ Think step by step:
 3. What SPECIFIC changes need to be made in each file?
 4. Where in each file should the change be made?
 
+OUTPUT RULES:
+- Return ONLY valid JSON (no markdown, no commentary, no code fences)
+- Use double quotes for all keys/strings
+- Only reference files shown in FILES TO POTENTIALLY MODIFY
+- If no changes are needed, return an empty changes array
+
 Respond with a JSON object:
 {
   "understanding": "One sentence explaining what the user wants",
@@ -2723,8 +2735,7 @@ Respond with a JSON object:
   ],
   "summary": "One sentence summary of all planned changes"
 }
-
-Return ONLY valid JSON, nothing else.`;
+`;
 
     try {
       const result = await this.agentExecutor.executeAgentByName(
@@ -2847,6 +2858,7 @@ INSTRUCTIONS:
 3. Output the complete modified file
 4. Do NOT add explanations, just the file content
 5. Do NOT wrap in code fences
+6. Preserve existing formatting unless the change requires it
 
 Output the modified file now:`,
       context: `Project: ${projectIntent}
@@ -3134,7 +3146,10 @@ Write a friendly summary explaining what you did. Be specific.
 - GOOD: "I changed the background to blue and centered the title."
 - BAD: "Updated files as requested."
 
-Write ONLY the summary. Start with ✓`;
+Output rules:
+- Use the same language as the user's request
+- No markdown or extra commentary
+- Write ONLY the summary and start with ✓`;
 
       const result = await this.agentExecutor.executeAgentByName(
         'Reviewer',
@@ -3922,6 +3937,10 @@ Create a structured implementation plan with:
 5. QUALITY CHECKLIST
    - What makes this "done" and client-ready?
 
+6. OPEN QUESTIONS (only if truly blocking)
+   - Ask 1-3 clarification questions if needed; otherwise write "None"
+
+Keep it concise: each section 2-5 bullets max.
 Remember: The goal is PRODUCTION-READY delivery, not technical showcase.`;
 
       const result = await provider.generate({
@@ -4373,7 +4392,7 @@ INSTRUCTIONS:
 - Ensure all HTML element IDs match what JavaScript references
 - Ensure all CSS class names match what HTML uses
 - Ensure all file cross-references are correct
-- Output ALL files as COMPLETE files using this format:
+- Output ALL files as COMPLETE files using this format ONLY (no extra text):
 
 \`\`\`html:index.html
 <!-- COMPLETE rewritten HTML -->
@@ -4396,7 +4415,7 @@ ${currentIssues.map((issue, i) => `${i + 1}. ${issue}`).join('\n')}
 CURRENT FILES:
 ${currentFilesContext}
 
-CRITICAL: Fix ALL issues and output COMPLETE files. Use this exact format:
+CRITICAL: Fix ALL issues and output COMPLETE files. Use this exact format ONLY (no extra text):
 
 \`\`\`html:index.html
 <!DOCTYPE html>
@@ -4689,7 +4708,7 @@ This is PAID CLIENT WORK. Incomplete output is unacceptable.`;
 
       const fixObjective = `Address the review issues below by providing the COMPLETE, FIXED code files.
 
-CRITICAL: You must output the ENTIRE fixed files, not just the changes. Use this exact format:
+CRITICAL: You must output the ENTIRE fixed files, not just the changes. Use this exact format ONLY (no extra text):
 
 \`\`\`html:index.html
 <!DOCTYPE html>
@@ -5333,6 +5352,17 @@ Write a SHORT, clear delivery note that covers ONLY:
 3. How to use it (step-by-step instructions to get it running)
 4. Key features that were implemented
 
+OUTPUT FORMAT (plain text, no markdown):
+What was built: ...
+Files:
+- file.ext — purpose
+How to use:
+- step 1
+- step 2
+Key features:
+- feature 1
+- feature 2
+
 Do NOT include:
 - Technical quality reports or test results
 - JSON or code snippets
@@ -5925,6 +5955,12 @@ ${JSON.stringify(data.context?.phaseHistory || [], null, 2)}
 Last phase result:
 ${JSON.stringify(data.phaseResult || {}, null, 2)}
 
+Rules:
+- Do NOT redo completed phases
+- Continue with the next phase only
+- Preserve prior decisions and outputs
+- If something is missing, make the minimal safe assumption
+
 Continue with the next phase of the workflow.`;
   }
 
@@ -6128,6 +6164,12 @@ Categories:
 - system_error: Internal system or API error
 - external_dependency: Third-party service issue
 - unknown: Cannot determine the cause
+
+OUTPUT RULES:
+- Return ONLY valid JSON (no markdown, no commentary, no code fences)
+- Use double quotes for all keys/strings
+- "summary" must be user-facing and non-technical
+- Provide 1-3 rootCauses and 1-3 suggestions
 
 Respond with JSON:
 {
@@ -6408,6 +6450,11 @@ Respond with JSON:
   "criticalIssues": ["issues that MUST block delivery"]
 }
 
+OUTPUT RULES:
+- Return ONLY valid JSON (no markdown, no commentary, no code fences)
+- Use double quotes for all keys/strings
+- If no issues, return "issues": [] and "criticalIssues": []
+
 IMPORTANT: If ANY issue would prevent the code from working, status MUST be "fail".
 Be thorough - a client is paying for this code. It must work perfectly.`;
   }
@@ -6443,6 +6490,11 @@ Respond with JSON:
   "fixableIssues": ["issues that can be addressed"],
   "criticalIssues": ["issues that MUST be fixed before delivery"]
 }
+
+OUTPUT RULES:
+- Return ONLY valid JSON (no markdown, no commentary, no code fences)
+- Use double quotes for all keys/strings
+- If no issues, return "issues": [] and "criticalIssues": []
 
 IMPORTANT: If ANY issue would make this document unprofessional or incomplete, status MUST be "fail".
 This is client-facing work. It must be polished and complete.`;

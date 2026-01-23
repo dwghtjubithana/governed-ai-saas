@@ -353,9 +353,12 @@ export class QualityGateService {
       }
     }
 
-    // Fix 2: Fix common SVG attribute issues
-    // stroke-width="2" sometimes written as strokeWidth="2" in JSX but rendered as HTML
-    // This is less common but let's normalize obvious issues
+    // Fix 2: Balance unclosed HTML tags (the most common LLM generation error)
+    const balanceResult = this.balanceHtmlTags(fixedContent);
+    if (balanceResult.fixed) {
+      fixedContent = balanceResult.content;
+      fixes.push(...balanceResult.fixes);
+    }
 
     // Fix 3: Remove duplicate closing tags
     const duplicateCloseRegex = /<\/([a-z][a-z0-9]*)\s*>\s*<\/\1\s*>/gi;
@@ -372,6 +375,110 @@ export class QualityGateService {
     );
 
     return { content: fixedContent, fixes };
+  }
+
+  /**
+   * Balances unclosed HTML tags by tracking open/close through the document
+   * and inserting missing closing tags at appropriate positions.
+   */
+  private balanceHtmlTags(content: string): { content: string; fixed: boolean; fixes: string[] } {
+    const fixes: string[] = [];
+
+    // Parse through the document tracking tag stack
+    const tagStack: { tag: string; position: number }[] = [];
+    const tagRegex = /<\/?([a-z][a-z0-9]*)\b[^>]*\/?>/gi;
+    let match: RegExpExecArray | null;
+
+    // Build a list of all open and close events
+    const events: { tag: string; isClose: boolean; isSelfClose: boolean; position: number; length: number }[] = [];
+
+    while ((match = tagRegex.exec(content)) !== null) {
+      const fullMatch = match[0];
+      const tagName = match[1].toLowerCase();
+
+      if (this.selfClosingTags.has(tagName)) continue;
+      if (fullMatch.endsWith('/>')) continue;
+
+      const isClose = fullMatch.startsWith('</');
+      events.push({
+        tag: tagName,
+        isClose,
+        isSelfClose: false,
+        position: match.index,
+        length: fullMatch.length,
+      });
+    }
+
+    // Walk through events and track unclosed tags
+    const insertions: { position: number; closingTag: string }[] = [];
+
+    for (const event of events) {
+      if (!event.isClose) {
+        tagStack.push({ tag: event.tag, position: event.position });
+      } else {
+        // Find matching open tag (innermost first)
+        let found = false;
+        for (let i = tagStack.length - 1; i >= 0; i--) {
+          if (tagStack[i].tag === event.tag) {
+            // Close any unclosed tags between this and the matching open
+            for (let j = tagStack.length - 1; j > i; j--) {
+              insertions.push({
+                position: event.position,
+                closingTag: `</${tagStack[j].tag}>`,
+              });
+              fixes.push(`Inserted missing </${tagStack[j].tag}> before </${event.tag}>`);
+            }
+            tagStack.splice(i); // Remove from i onwards
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          // Extra closing tag without matching open - leave it, validator will note it
+        }
+      }
+    }
+
+    // Any remaining unclosed tags need closing at end of document
+    // Insert before </body> if present, otherwise before </html>, otherwise at end
+    if (tagStack.length > 0) {
+      let insertPos = content.length;
+      const bodyCloseIdx = content.lastIndexOf('</body>');
+      const htmlCloseIdx = content.lastIndexOf('</html>');
+
+      if (bodyCloseIdx !== -1) {
+        insertPos = bodyCloseIdx;
+      } else if (htmlCloseIdx !== -1) {
+        insertPos = htmlCloseIdx;
+      }
+
+      // Close in reverse order (LIFO)
+      for (let i = tagStack.length - 1; i >= 0; i--) {
+        insertions.push({
+          position: insertPos,
+          closingTag: `</${tagStack[i].tag}>`,
+        });
+        fixes.push(`Appended missing </${tagStack[i].tag}> closing tag`);
+      }
+    }
+
+    if (insertions.length === 0) {
+      return { content, fixed: false, fixes: [] };
+    }
+
+    // Apply insertions from end to start (so positions don't shift)
+    // Sort by position descending
+    insertions.sort((a, b) => b.position - a.position);
+
+    let fixedContent = content;
+    for (const insertion of insertions) {
+      fixedContent =
+        fixedContent.slice(0, insertion.position) +
+        insertion.closingTag + '\n' +
+        fixedContent.slice(insertion.position);
+    }
+
+    return { content: fixedContent, fixed: true, fixes };
   }
 
   /**
@@ -394,6 +501,15 @@ export class QualityGateService {
     if (missingSemicolons && missingSemicolons.length > 0) {
       fixedContent = fixedContent.replace(/([^;\s{}])\s*}/g, '$1; }');
       fixes.push(`Added ${missingSemicolons.length} missing semicolon(s)`);
+    }
+
+    // Fix 3: Balance unclosed braces (append missing closing braces)
+    const openBraces = (fixedContent.match(/{/g) || []).length;
+    const closeBraces = (fixedContent.match(/}/g) || []).length;
+    if (openBraces > closeBraces) {
+      const missing = openBraces - closeBraces;
+      fixedContent += '\n' + '}\n'.repeat(missing);
+      fixes.push(`Appended ${missing} missing closing brace(s)`);
     }
 
     return { content: fixedContent, fixes };
@@ -435,6 +551,22 @@ export class QualityGateService {
         '\n',
       );
       fixes.push(`Removed ${consoleLogs} excessive console statement(s)`);
+    }
+
+    // Fix 3: Balance unclosed braces/brackets/parentheses
+    const pairs = [
+      { open: '{', close: '}', name: 'brace' },
+      { open: '[', close: ']', name: 'bracket' },
+      { open: '(', close: ')', name: 'parenthesis' },
+    ];
+    for (const pair of pairs) {
+      const openCount = (fixedContent.match(new RegExp('\\' + pair.open, 'g')) || []).length;
+      const closeCount = (fixedContent.match(new RegExp('\\' + pair.close, 'g')) || []).length;
+      if (openCount > closeCount) {
+        const missing = openCount - closeCount;
+        fixedContent += '\n' + (pair.close + '\n').repeat(missing);
+        fixes.push(`Appended ${missing} missing closing ${pair.name}(s)`);
+      }
     }
 
     return { content: fixedContent, fixes };
