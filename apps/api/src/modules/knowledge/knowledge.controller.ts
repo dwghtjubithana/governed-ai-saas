@@ -63,17 +63,4 @@ export class KnowledgeController {
     );
   }
 
-  @Post('extract/:workflowId')
-  @ApiOperation({ summary: 'Extract learnings from a workflow' })
-  async extractFromWorkflow(
-    @Headers('authorization') authHeader: string,
-    @Param('workflowId') workflowId: string,
-    @Body('organizationId') organizationId: string,
-  ) {
-    await this.authService.authenticate(authHeader);
-    return this.knowledgeService.extractFromWorkflow(
-      workflowId,
-      organizationId,
-    );
-  }
 }

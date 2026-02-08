@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
 import OpenAI from 'openai';
 import {
   LlmGenerateInput,
@@ -6,33 +6,57 @@ import {
   LlmProvider,
   LlmStreamChunk,
 } from './llm-provider.interface';
+import { ProviderKeyService } from '../provider-key.service';
 
 @Injectable()
 export class OpenAiProvider implements LlmProvider {
   private readonly logger = new Logger(OpenAiProvider.name);
-  private readonly client: OpenAI | null;
+  private client: OpenAI | null = null;
+  private cachedKeyHash: string | null = null;
 
-  constructor() {
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (apiKey) {
-      this.client = new OpenAI({ apiKey });
-      this.logger.log('OpenAI client initialized');
-    } else {
-      this.client = null;
-      this.logger.warn(
-        'OPENAI_API_KEY not set - OpenAI provider will use stub responses',
+  constructor(
+    @Inject(forwardRef(() => ProviderKeyService))
+    private readonly providerKeyService: ProviderKeyService,
+  ) {
+    this.logger.log('OpenAiProvider initialized (will fetch key on first use)');
+  }
+
+  /**
+   * Get or create the OpenAI client.
+   * Fetches the API key from database (via ProviderKeyService) or falls back to env var.
+   * Re-creates the client if the key changes.
+   */
+  private async getClient(): Promise<OpenAI> {
+    // Try to get key from database first
+    let apiKey = await this.providerKeyService.getKey('openai');
+
+    // Fall back to environment variable for backward compatibility
+    if (!apiKey) {
+      apiKey = process.env.OPENAI_API_KEY || null;
+    }
+
+    if (!apiKey) {
+      throw new Error(
+        'OpenAI provider not configured: No API key found in database or OPENAI_API_KEY environment variable.',
       );
     }
+
+    // Simple hash to detect key changes (just use first/last chars + length)
+    const keyHash = `${apiKey.substring(0, 4)}...${apiKey.substring(apiKey.length - 4)}:${apiKey.length}`;
+
+    // Re-create client if key changed or doesn't exist
+    if (!this.client || this.cachedKeyHash !== keyHash) {
+      this.client = new OpenAI({ apiKey });
+      this.cachedKeyHash = keyHash;
+      this.logger.log('OpenAI client initialized/updated with API key');
+    }
+
+    return this.client;
   }
 
   async generate(input: LlmGenerateInput): Promise<LlmGenerateResult> {
     const startedAt = Date.now();
-
-    if (!this.client) {
-      throw new Error(
-        'OpenAI provider not configured: OPENAI_API_KEY is missing. Set the API key via environment variable or admin settings.',
-      );
-    }
+    const client = await this.getClient();
 
     const timeoutMs =
       input.timeoutMs ||
@@ -43,7 +67,7 @@ export class OpenAiProvider implements LlmProvider {
     try {
       const model = input.model || process.env.OPENAI_MODEL || 'gpt-4o-mini';
 
-      const response = await this.client.chat.completions.create(
+      const response = await client.chat.completions.create(
         {
           model,
           max_tokens: input.maxTokens ?? 4096,
@@ -101,16 +125,12 @@ export class OpenAiProvider implements LlmProvider {
   }
 
   async *stream(input: LlmGenerateInput): AsyncIterable<LlmStreamChunk> {
-    if (!this.client) {
-      throw new Error(
-        'OpenAI provider not configured: OPENAI_API_KEY is missing. Set the API key via environment variable or admin settings.',
-      );
-    }
+    const client = await this.getClient();
 
     try {
       const model = input.model || process.env.OPENAI_MODEL || 'gpt-4o-mini';
 
-      const stream = await this.client.chat.completions.create({
+      const stream = await client.chat.completions.create({
         model,
         max_tokens: input.maxTokens ?? 4096,
         temperature: input.temperature,
@@ -138,10 +158,53 @@ export class OpenAiProvider implements LlmProvider {
     return Promise.resolve(this.estimateTokens(input.prompt));
   }
 
-
   private estimateTokens(text: string): number {
     // Rough estimate: ~4 characters per token for English text
     // For more accurate counting, consider using tiktoken
     return Math.max(1, Math.ceil(text.length / 4));
+  }
+
+  /**
+   * Test the API connection by making a minimal API call.
+   * Uses models.list() which is free and validates the key.
+   */
+  async testConnection(): Promise<{ success: boolean; message: string; latencyMs: number }> {
+    const startedAt = Date.now();
+    try {
+      const client = await this.getClient();
+
+      // Use models.list as a free way to verify the key works
+      await client.models.list();
+
+      const latencyMs = Date.now() - startedAt;
+      return {
+        success: true,
+        message: 'API key is valid and working',
+        latencyMs,
+      };
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      // Parse common error types
+      let message = errorMessage;
+      if (errorMessage.includes('401') || errorMessage.includes('invalid_api_key') || errorMessage.includes('Incorrect API key')) {
+        message = 'Invalid API key';
+      } else if (errorMessage.includes('403') || errorMessage.includes('permission')) {
+        message = 'API key lacks required permissions';
+      } else if (errorMessage.includes('rate_limit') || errorMessage.includes('429')) {
+        message = 'Rate limited - but key appears valid';
+      } else if (errorMessage.includes('not configured')) {
+        message = 'No API key configured';
+      } else if (errorMessage.includes('insufficient_quota')) {
+        message = 'Insufficient quota - check billing';
+      }
+
+      return {
+        success: false,
+        message,
+        latencyMs,
+      };
+    }
   }
 }

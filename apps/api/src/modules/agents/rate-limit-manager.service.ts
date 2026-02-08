@@ -94,6 +94,8 @@ export interface ProviderUsageStats {
   requestsRemaining: number;
   rateLimitedUntil: number | null;
   consecutiveErrors: number;
+  lastError: string | null;
+  lastErrorTime: number | null;
 }
 
 @Injectable()
@@ -424,6 +426,8 @@ export class RateLimitManagerService {
         ),
         rateLimitedUntil: state.rateLimitedUntil,
         consecutiveErrors: state.consecutiveErrors,
+        lastError: state.lastError,
+        lastErrorTime: state.lastErrorTime,
       };
     });
   }

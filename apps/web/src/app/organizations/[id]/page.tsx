@@ -34,7 +34,6 @@ interface Organization {
   members?: OrganizationMember[];
   _count?: {
     members: number;
-    projects: number;
   };
 }
 
@@ -342,18 +341,12 @@ export default function OrganizationDetailPage() {
               </div>
 
               {organization._count && (
-                <div className="grid grid-cols-2 gap-4 pt-4 border-t border-[var(--border-subtle)]">
+                <div className="pt-4 border-t border-[var(--border-subtle)]">
                   <div className="text-center">
                     <p className="text-2xl font-bold text-[var(--text-primary)]">
                       {organization._count.members}
                     </p>
                     <p className="text-xs text-[var(--text-tertiary)]">Members</p>
-                  </div>
-                  <div className="text-center">
-                    <p className="text-2xl font-bold text-[var(--text-primary)]">
-                      {organization._count.projects}
-                    </p>
-                    <p className="text-xs text-[var(--text-tertiary)]">Projects</p>
                   </div>
                 </div>
               )}
@@ -537,8 +530,8 @@ export default function OrganizationDetailPage() {
             cannot be undone.
           </p>
           <p className="text-sm text-[var(--accent-warning)]">
-            Note: Organizations with multiple members or projects cannot be deleted. Remove all
-            members and projects first.
+            Note: Organizations with multiple members cannot be deleted. Remove all
+            members first.
           </p>
 
           <div className="flex gap-3 pt-2">

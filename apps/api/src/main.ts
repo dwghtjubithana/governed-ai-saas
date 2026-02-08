@@ -9,7 +9,11 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { PrismaService } from './prisma/prisma.service';
-import './modules/turns/turns.processor';
+import './modules/paper-trading/paper-trading.processor';
+import './modules/live-trading/live-trading.processor';
+import './modules/paper-betting/paper-betting.processor';
+import './modules/live-betting/live-betting.processor';
+import './modules/sports-data/odds-tracker.processor';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(

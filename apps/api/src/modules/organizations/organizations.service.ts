@@ -69,7 +69,7 @@ export class OrganizationsService {
   }
 
   async list(user: AuthUser) {
-    const memberships = await this.prisma.organizationMember.findMany({
+    let memberships = await this.prisma.organizationMember.findMany({
       where: { userId: user.id },
       include: {
         organization: {
@@ -77,7 +77,6 @@ export class OrganizationsService {
             _count: {
               select: {
                 members: true,
-                projects: true,
               },
             },
           },
@@ -85,6 +84,52 @@ export class OrganizationsService {
       },
       orderBy: { organization: { createdAt: 'desc' } },
     });
+
+    // If user has no organizations, create a personal one for them
+    if (memberships.length === 0) {
+      const userData = await this.prisma.user.findUnique({
+        where: { id: user.id },
+        select: { name: true },
+      });
+
+      const orgSlug = `personal-${user.id.slice(0, 8)}`;
+      const orgName = userData?.name
+        ? `${userData.name}'s Workspace`
+        : 'My Workspace';
+
+      const personalOrg = await this.prisma.organization.create({
+        data: {
+          name: orgName,
+          slug: orgSlug,
+          plan: Plan.free,
+          members: {
+            create: {
+              userId: user.id,
+              role: Role.owner,
+            },
+          },
+        },
+        include: {
+          _count: {
+            select: {
+              members: true,
+            },
+          },
+        },
+      });
+
+      await this.auditService.logEvent({
+        organizationId: personalOrg.id,
+        action: 'organization:auto_created',
+        actorId: user.id,
+        actorType: ActorType.user,
+        resourceType: 'organization',
+        resourceId: personalOrg.id,
+        metadata: { name: personalOrg.name, reason: 'user_had_no_organizations' },
+      });
+
+      return [{ ...personalOrg, role: Role.owner }];
+    }
 
     return memberships.map((m) => ({
       ...m.organization,
@@ -99,7 +144,6 @@ export class OrganizationsService {
         _count: {
           select: {
             members: true,
-            projects: true,
           },
         },
       },
@@ -182,14 +226,13 @@ export class OrganizationsService {
 
   async remove(user: AuthUser, id: string): Promise<{ deleted: boolean }> {
     await this.requireRole(user, id, [Role.owner]);
-    const [memberCount, projectCount] = await Promise.all([
-      this.prisma.organizationMember.count({ where: { organizationId: id } }),
-      this.prisma.project.count({ where: { organizationId: id } }),
-    ]);
+    const memberCount = await this.prisma.organizationMember.count({
+      where: { organizationId: id },
+    });
 
-    if (memberCount > 1 || projectCount > 0) {
+    if (memberCount > 1) {
       throw new ConflictException(
-        'Organization has members or projects and cannot be deleted',
+        'Organization has other members and cannot be deleted',
       );
     }
 

@@ -4,16 +4,12 @@ import {
   IsObject,
   IsOptional,
   IsString,
-  IsUUID,
   Max,
   Min,
 } from 'class-validator';
 import { FeedbackCategory } from '@prisma/client';
 
 export class CreateFeedbackDto {
-  @IsUUID()
-  workflowId: string;
-
   @IsInt()
   @Min(1)
   @Max(5)

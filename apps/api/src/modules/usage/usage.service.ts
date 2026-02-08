@@ -17,8 +17,6 @@ export class UsageService {
 
   async record(input: {
     organizationId: string;
-    projectId?: string | null;
-    turnId?: string | null;
     type: UsageType;
     quantity: number;
     provider?: string | null;
@@ -28,8 +26,6 @@ export class UsageService {
     return this.prisma.usageRecord.create({
       data: {
         organizationId: input.organizationId,
-        projectId: input.projectId ?? null,
-        turnId: input.turnId ?? null,
         type: input.type,
         quantity: input.quantity,
         provider: input.provider ?? null,
@@ -41,7 +37,7 @@ export class UsageService {
 
   async list(
     user: AuthUser,
-    filters: { organizationId?: string; projectId?: string },
+    filters: { organizationId?: string },
   ): Promise<UsageRecord[]> {
     const orgIds = await this.getUserOrgIds(user);
 
@@ -52,7 +48,6 @@ export class UsageService {
     return this.prisma.usageRecord.findMany({
       where: {
         organizationId: filters.organizationId ?? { in: orgIds },
-        projectId: filters.projectId,
       },
       orderBy: { timestamp: 'desc' },
     });
@@ -60,7 +55,7 @@ export class UsageService {
 
   async summary(
     user: AuthUser,
-    filters: { organizationId?: string; projectId?: string },
+    filters: { organizationId?: string },
   ): Promise<Record<string, number>> {
     const orgIds = await this.getUserOrgIds(user);
 
@@ -72,7 +67,6 @@ export class UsageService {
       by: ['type'],
       where: {
         organizationId: filters.organizationId ?? { in: orgIds },
-        projectId: filters.projectId,
       },
       _sum: { quantity: true },
     });

@@ -12,7 +12,7 @@ import {
   ProviderName,
 } from './rate-limit-manager.service';
 import { ProviderKeyService } from './provider-key.service';
-import { LoadBalancerService, ProviderAvailability } from './load-balancer.service';
+import { LoadBalancerService, ProviderAvailability, TaskType } from './load-balancer.service';
 
 export type AgentExecutionResult = {
   agent: AgentDefinition;
@@ -21,6 +21,10 @@ export type AgentExecutionResult = {
   output: string;
   usedFallbackProvider?: boolean;
   fallbackReason?: string;
+  /** The actual provider used (may differ from agent.provider due to load balancing/fallback) */
+  actualProvider: string;
+  /** The actual model used (may differ from agent.model due to load balancing/fallback) */
+  actualModel: string;
 };
 
 // Phase 7.7: Rate limit retry configuration
@@ -42,12 +46,11 @@ export class AgentExecutorService {
   ) {}
 
   async executeTurn(
-    turnId: string,
     objective: string,
     projectContext?: string,
   ): Promise<AgentExecutionResult> {
     // Step 1: Route to the best agent
-    this.logger.log(`Routing turn ${turnId} with objective: "${objective}"`);
+    this.logger.log(`Routing with objective: "${objective}"`);
     const routing = await this.supervisorService.suggestAgent(objective);
 
     // Step 2: Get the agent definition
@@ -56,35 +59,17 @@ export class AgentExecutorService {
       `Selected agent: ${agent.name} (${agent.role}) via ${routing.usedLlm ? 'LLM' : 'rules'}`,
     );
 
-    // Step 3: Store the routing decision
-    await this.prisma.routingDecision.upsert({
-      where: { turnId },
-      create: {
-        turnId,
-        agent: agent.name,
-        confidence: routing.confidence,
-        rationale: routing.rationale,
-        metadata: { usedLlm: routing.usedLlm },
-      },
-      update: {
-        agent: agent.name,
-        confidence: routing.confidence,
-        rationale: routing.rationale,
-        metadata: { usedLlm: routing.usedLlm },
-      },
-    });
-
-    // Step 4: Build the execution prompt
+    // Step 3: Build the execution prompt
     const executionPrompt = this.buildExecutionPrompt(
       agent,
       objective,
       projectContext,
     );
 
-    // Step 5: Get the appropriate LLM provider
+    // Step 4: Get the appropriate LLM provider
     const provider = this.agentsService.getProvider(agent.provider);
 
-    // Step 6: Execute the agent
+    // Step 5: Execute the agent
     this.logger.log(
       `Executing ${agent.name} with ${agent.provider}/${agent.model}`,
     );
@@ -93,11 +78,8 @@ export class AgentExecutorService {
       prompt: executionPrompt,
       model: agent.model,
       temperature: agent.temperature,
-      // Let models use their full output capacity - don't artificially limit
-      // Claude models support 8192 output tokens, GPT-4o supports 16384
       maxTokens: this.getMaxTokensForModel(agent.model),
       metadata: {
-        turnId,
         agent: agent.name,
         role: agent.role,
       },
@@ -112,6 +94,8 @@ export class AgentExecutorService {
       routing,
       llmResult,
       output: llmResult.text,
+      actualProvider: agent.provider,
+      actualModel: agent.model,
     };
   }
 
@@ -138,65 +122,136 @@ export class AgentExecutorService {
     // Estimate tokens for rate limiting (prompt + expected output)
     const estimatedTokens = Math.ceil(executionPrompt.length / 4) + maxTokens;
 
-    // Phase 7.7: Check rate limits and get best available provider
-    const preferredProvider = (agent.provider || 'anthropic') as ProviderName;
-    const rateLimitCheck = this.rateLimitManager.checkRateLimit(
-      preferredProvider,
-      estimatedTokens,
-    );
+    // Build enabled providers list first
+    const enabledProviders: ProviderName[] = [];
+    for (const p of ['anthropic', 'openai', 'gemini'] as ProviderName[]) {
+      const enabled = await this.providerKeyService.isProviderEnabled(p);
+      if (enabled) enabledProviders.push(p);
+    }
 
+    // Log enabled providers for debugging load balancer
+    if (enabledProviders.length === 1) {
+      this.logger.debug(
+        `Only ${enabledProviders[0]} is enabled. To use load balancing, configure API keys for other providers (OPENAI_API_KEY, GOOGLE_AI_API_KEY).`,
+      );
+    } else if (enabledProviders.length > 1) {
+      this.logger.debug(
+        `Load balancer has ${enabledProviders.length} providers available: ${enabledProviders.join(', ')}`,
+      );
+    }
+
+    // Build availability from runtime stats
+    const usageStats = this.rateLimitManager.getUsageStats();
+    const availability: ProviderAvailability[] = usageStats.map((stat) => ({
+      provider: stat.provider,
+      available: stat.available,
+      healthScore: stat.available
+        ? Math.max(0, 1 - stat.consecutiveErrors * 0.33)
+        : 0,
+    }));
+
+    const agentProvider = (agent.provider || 'anthropic') as ProviderName;
     let usedFallbackProvider = false;
     let fallbackReason: string | undefined;
-    let actualProvider = preferredProvider;
+    let actualProvider: ProviderName;
     let actualModel = agent.model;
 
-    if (!rateLimitCheck.allowed) {
-      // All providers exhausted - wait and retry
-      const waitTime = rateLimitCheck.waitTimeMs || RATE_LIMIT_BASE_DELAY_MS;
-      this.logger.warn(
-        `All providers rate limited. Waiting ${waitTime}ms before retry...`,
+    // If load balancing is enabled, select provider based on task type and weights
+    // Task-aware routing prefers providers that are strongest for the current task
+    if (this.loadBalancer.isEnabled() && enabledProviders.length > 1) {
+      // Determine task type from agent role for intelligent routing
+      const taskType = this.getTaskType(agent.role, metadata);
+
+      // Debug: Log task type routing for visibility
+      this.logger.debug(
+        `Task routing: agent=${agent.name}, role=${agent.role} → taskType=${taskType}`,
       );
-      await this.delay(waitTime);
-    } else if (rateLimitCheck.usedFallback) {
-      // Use fallback provider
-      usedFallbackProvider = true;
-      fallbackReason = rateLimitCheck.fallbackReason;
-      actualProvider = rateLimitCheck.provider;
 
-      // Map to equivalent model on fallback provider
-      actualModel = this.getEquivalentModel(agent.model, actualProvider);
-
-      this.logger.log(
-        `Using fallback provider ${actualProvider}/${actualModel} (reason: ${fallbackReason})`,
-      );
-    } else {
-      // Rate limit OK - consult load balancer for distribution
-      const enabledProviders: ProviderName[] = [];
-      for (const p of ['anthropic', 'openai', 'gemini'] as ProviderName[]) {
-        const enabled = await this.providerKeyService.isProviderEnabled(p);
-        if (enabled) enabledProviders.push(p);
-      }
-
-      // Build availability from runtime stats for dynamic weight redistribution
-      const usageStats = this.rateLimitManager.getUsageStats();
-      const availability: ProviderAvailability[] = usageStats.map((stat) => ({
-        provider: stat.provider,
-        available: stat.available,
-        healthScore: stat.available
-          ? Math.max(0, 1 - stat.consecutiveErrors * 0.33)
-          : 0,
-      }));
-
+      // Load balancer selects based on task type, weights, and availability
       const lbResult = this.loadBalancer.selectProvider(
-        actualProvider,
+        agentProvider, // Only used as fallback if no candidates
         enabledProviders,
         availability,
+        taskType, // Route to best provider for this task type
       );
-      if (lbResult.provider !== actualProvider) {
+      actualProvider = lbResult.provider;
+
+      // Log the routing decision
+      this.logger.log(
+        `Provider selected: ${agent.name} (${taskType}) → ${actualProvider} (reason: ${lbResult.reason})`,
+      );
+
+      // Now check if selected provider has rate limit capacity
+      const rateLimitCheck = this.rateLimitManager.checkRateLimit(
+        actualProvider,
+        estimatedTokens,
+      );
+
+      if (!rateLimitCheck.allowed) {
+        // Selected provider at capacity - try others from enabled list
+        const othersToTry = enabledProviders.filter((p) => p !== actualProvider);
+        let foundAlternative = false;
+
+        for (const altProvider of othersToTry) {
+          const altCheck = this.rateLimitManager.checkRateLimit(
+            altProvider,
+            estimatedTokens,
+          );
+          if (altCheck.allowed) {
+            actualProvider = altProvider;
+            fallbackReason = `${lbResult.provider}_at_capacity`;
+            usedFallbackProvider = true;
+            foundAlternative = true;
+            break;
+          }
+        }
+
+        if (!foundAlternative) {
+          // All providers at capacity - wait and retry
+          const waitTime = rateLimitCheck.waitTimeMs || RATE_LIMIT_BASE_DELAY_MS;
+          this.logger.warn(
+            `All providers rate limited. Waiting ${waitTime}ms before retry...`,
+          );
+          await this.delay(waitTime);
+        }
+      }
+
+      // If load balancer selected different from agent's default, note it
+      if (actualProvider !== agentProvider && !usedFallbackProvider) {
         usedFallbackProvider = true;
         fallbackReason = lbResult.reason;
-        actualProvider = lbResult.provider;
+      }
+
+      // Map to equivalent model if provider changed
+      if (actualProvider !== agentProvider) {
         actualModel = this.getEquivalentModel(agent.model, actualProvider);
+      }
+    } else {
+      // Load balancing disabled or only one provider - use agent's preferred provider
+      actualProvider = agentProvider;
+
+      const rateLimitCheck = this.rateLimitManager.checkRateLimit(
+        actualProvider,
+        estimatedTokens,
+      );
+
+      if (!rateLimitCheck.allowed) {
+        // All providers exhausted - wait and retry
+        const waitTime = rateLimitCheck.waitTimeMs || RATE_LIMIT_BASE_DELAY_MS;
+        this.logger.warn(
+          `All providers rate limited. Waiting ${waitTime}ms before retry...`,
+        );
+        await this.delay(waitTime);
+      } else if (rateLimitCheck.usedFallback) {
+        // Use fallback provider
+        usedFallbackProvider = true;
+        fallbackReason = rateLimitCheck.fallbackReason;
+        actualProvider = rateLimitCheck.provider;
+        actualModel = this.getEquivalentModel(agent.model, actualProvider);
+
+        this.logger.log(
+          `Using fallback provider ${actualProvider}/${actualModel} (reason: ${fallbackReason})`,
+        );
       }
     }
 
@@ -219,19 +274,22 @@ export class AgentExecutorService {
         agent: agent.name,
         confidence: 1,
         rationale: usedFallbackProvider
-          ? `Direct invocation with fallback to ${actualProvider}`
+          ? `Direct invocation with fallback to ${result.actualProvider}`
           : 'Direct agent invocation',
         usedLlm: false,
       },
       llmResult: result.llmResult,
       output: result.llmResult.text,
-      usedFallbackProvider,
-      fallbackReason,
+      usedFallbackProvider: result.actualProvider !== agentProvider,
+      fallbackReason: result.actualProvider !== agentProvider ? fallbackReason : undefined,
+      actualProvider: result.actualProvider,
+      actualModel: result.actualModel,
     };
   }
 
   /**
    * Phase 7.7: Execute with automatic retry on rate limit errors
+   * Returns the actual provider/model used (may differ from input due to fallback)
    */
   private async executeWithRetry(
     agent: AgentDefinition,
@@ -241,7 +299,7 @@ export class AgentExecutorService {
     maxTokens: number,
     metadata: Record<string, string>,
     attempt = 1,
-  ): Promise<{ llmResult: LlmGenerateResult }> {
+  ): Promise<{ llmResult: LlmGenerateResult; actualProvider: string; actualModel: string }> {
     const provider = this.agentsService.getProvider(providerName);
 
     this.logger.log(
@@ -284,13 +342,17 @@ export class AgentExecutorService {
         llmResult.usage.totalTokens,
       );
 
-      return { llmResult };
+      return { llmResult, actualProvider: providerName, actualModel: model };
     } catch (error) {
+      const errorMessage = (error as Error).message || String(error);
+      this.logger.error(`Provider ${providerName} error: ${errorMessage.substring(0, 200)}`);
+
       const isRateLimit = this.rateLimitManager.isRateLimitError(
         error as Error,
       );
       const isAuthError = this.isAuthenticationError(error as Error);
       const isTimeout = this.isTimeoutError(error as Error);
+      const isBilling = this.isBillingError(error as Error);
 
       // Record the error
       this.rateLimitManager.recordError(
@@ -299,7 +361,14 @@ export class AgentExecutorService {
         isRateLimit || isTimeout,
       );
 
-      if ((isRateLimit || isAuthError || isTimeout) && attempt < RATE_LIMIT_MAX_RETRIES) {
+      // ANY error should trigger fallback attempt - be aggressive about trying other providers
+      // Billing/auth errors mean the provider is definitely unusable, others might be transient
+      const needsFallback = true; // Always try fallback on error
+      const cannotRetry = isAuthError || isBilling; // Don't retry same provider for these
+      const isKnownError = isRateLimit || isAuthError || isTimeout || isBilling;
+
+      // Always try fallbacks on error - the attempt count only limits retrying the SAME provider
+      if (needsFallback) {
         // Try fallback providers (uses rate-limit-manager's fallback order)
         const fallbackProviders: ProviderName[] =
           providerName === 'anthropic'
@@ -308,10 +377,17 @@ export class AgentExecutorService {
             ? ['anthropic', 'gemini']
             : ['anthropic', 'openai'];
 
+        const errorType = isBilling ? 'Billing error' : isTimeout ? 'Timeout' : isAuthError ? 'Auth error' : isRateLimit ? 'Rate limit' : 'API error';
+        this.logger.warn(`${errorType} on ${providerName} (attempt ${attempt}): ${(error as Error).message?.substring(0, 150)}`);
+        this.logger.log(`Attempting fallback from ${providerName}. Candidates: ${fallbackProviders.join(', ')}`);
+
         for (const fallbackProvider of fallbackProviders) {
           // Skip disabled providers
           const isEnabled = await this.providerKeyService.isProviderEnabled(fallbackProvider);
-          if (!isEnabled) continue;
+          if (!isEnabled) {
+            this.logger.debug(`Fallback ${fallbackProvider}: SKIPPED - not enabled`);
+            continue;
+          }
 
           const fallbackCheck = this.rateLimitManager.checkRateLimit(
             fallbackProvider,
@@ -324,7 +400,7 @@ export class AgentExecutorService {
               fallbackProvider,
             );
             this.logger.log(
-              `${isTimeout ? 'Timeout' : isAuthError ? 'Auth error' : 'Rate limit hit'} on ${providerName}, trying ${fallbackProvider}/${fallbackModel}`,
+              `✓ Fallback SUCCESS: ${providerName} → ${fallbackProvider}/${fallbackModel}`,
             );
 
             return this.executeWithRetry(
@@ -336,14 +412,20 @@ export class AgentExecutorService {
               metadata,
               attempt + 1,
             );
+          } else {
+            this.logger.debug(
+              `Fallback ${fallbackProvider}: SKIPPED - rate limit (wait: ${fallbackCheck.waitTimeMs}ms)`,
+            );
           }
         }
 
-        // No fallback available - wait and retry same provider (only if not an auth error)
-        if (!isAuthError) {
+        this.logger.error(`No fallback providers available! All candidates exhausted.`);
+
+        // No fallback available - wait and retry same provider (only if retryable error and we have retries left)
+        if (!cannotRetry && attempt < RATE_LIMIT_MAX_RETRIES) {
           const delayMs = RATE_LIMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1);
           this.logger.warn(
-            `No fallback available. Waiting ${delayMs}ms before retry ${attempt + 1}...`,
+            `No fallback available. Waiting ${delayMs}ms before retry ${attempt + 1}/${RATE_LIMIT_MAX_RETRIES}...`,
           );
           await this.delay(delayMs);
 
@@ -356,11 +438,25 @@ export class AgentExecutorService {
             metadata,
             attempt + 1,
           );
+        } else if (cannotRetry) {
+          this.logger.error(
+            `Cannot retry ${providerName} (billing/auth error). Error: ${(error as Error).message?.substring(0, 100)}`,
+          );
+        } else {
+          this.logger.error(
+            `Max retries (${RATE_LIMIT_MAX_RETRIES}) exceeded for ${providerName}. Error: ${(error as Error).message?.substring(0, 100)}`,
+          );
         }
       }
 
-      // Not a recoverable error or max retries exceeded
-      throw error;
+      // Throw with more context
+      const enhancedError = new Error(
+        `LLM provider ${providerName} failed after ${attempt} attempt(s): ${(error as Error).message}`,
+      );
+      (enhancedError as any).originalError = error;
+      (enhancedError as any).provider = providerName;
+      (enhancedError as any).attempt = attempt;
+      throw enhancedError;
     }
   }
 
@@ -436,16 +532,144 @@ export class AgentExecutorService {
     );
   }
 
+  /**
+   * Detect billing/quota errors that should trigger provider fallback
+   * These are different from rate limits - they indicate the provider is unusable
+   */
+  private isBillingError(error: Error): boolean {
+    const message = error.message?.toLowerCase() ?? '';
+    const isBilling = (
+      // Anthropic patterns
+      message.includes('credit balance') ||
+      message.includes('credit_balance') ||
+      message.includes('your credit balance is too low') ||
+      message.includes('overloaded') || // Anthropic overload error
+      // OpenAI patterns
+      message.includes('insufficient_quota') ||
+      message.includes('quota exceeded') ||
+      message.includes('exceeded your current quota') ||
+      // Generic patterns
+      message.includes('billing') ||
+      message.includes('payment required') ||
+      message.includes('account suspended') ||
+      message.includes('organization has been disabled') ||
+      // HTTP status codes often in error messages
+      message.includes('402') || // Payment Required
+      message.includes('insufficient funds') ||
+      message.includes('out of credits')
+    );
+
+    if (isBilling) {
+      this.logger.warn(`Detected billing/quota error: ${message.substring(0, 150)}`);
+    }
+
+    return isBilling;
+  }
+
+  /**
+   * Determine the task type from agent role and metadata.
+   * This enables task-aware provider routing.
+   */
+  private getTaskType(agentRole: string, metadata?: Record<string, string>): TaskType {
+    // Check metadata for explicit phase/task hints
+    const phase = metadata?.phase;
+    const file = metadata?.file;
+
+    // IMPORTANT: Agent role takes priority over file metadata
+    // This allows Tester to route to OpenAI, Reviewer to route correctly, etc.
+    // The file metadata is only used as a fallback for unknown roles
+
+    // Map agent roles to task types
+    switch (agentRole.toLowerCase()) {
+      case 'delivery':
+      case 'frontend':
+      case 'backend':
+      case 'implementer':
+        return 'code_generation';
+
+      case 'review':
+      case 'critic':
+        return 'code_review';
+
+      case 'testing':
+      case 'tester':
+      case 'validation': // Skeptic uses 'validation' role - route to OpenAI for cross-verification
+        return 'testing';
+
+      case 'design':
+      case 'creative':
+      case 'visionary': // Visionary agent for brainstorming
+        return 'creative';
+
+      case 'research':
+      case 'explorer':
+        return 'research';
+
+      case 'documentation':
+      case 'writer':
+        return 'documentation';
+
+      case 'planning':
+      case 'architect':
+        return 'planning';
+
+      default:
+        // For unknown roles, use file metadata as a hint
+        // If working with a file and role is unknown, assume code generation
+        if (file) {
+          return 'code_generation';
+        }
+        return 'general';
+    }
+  }
+
   private delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
+
+  /**
+   * Style normalization prompt ensures consistent output across different AI providers.
+   * This maintains a unified "voice" even when load balancer routes to different providers.
+   */
+  private readonly STYLE_NORMALIZATION = `## Output Style Guidelines
+You are part of a multi-agent system where different AI providers may handle different turns.
+To maintain consistency, follow these style rules:
+
+FORMATTING:
+- Use clear, professional language without excessive enthusiasm or filler words
+- Structure output with clear sections using ## headers when appropriate
+- Use bullet points for lists, numbered lists for sequential steps
+- Keep paragraphs concise (3-5 sentences max)
+
+CODE OUTPUT:
+- Include complete, runnable code without truncation
+- Use consistent indentation (2 spaces for JS/TS, 4 for Python)
+- Add brief inline comments only for non-obvious logic
+- No placeholder comments like "// TODO" or "// implement this"
+
+DOCUMENT OUTPUT:
+- Use professional business language
+- Include clear section headings
+- Present data in tables when comparing multiple items
+- State assumptions explicitly
+
+CONSISTENCY:
+- Match the tone and terminology used in previous turns (provided in context)
+- If previous output used specific formatting, continue that pattern
+- Do not contradict or repeat information already provided in context
+
+`;
 
   private buildExecutionPrompt(
     agent: AgentDefinition,
     objective: string,
     projectContext?: string,
   ): string {
-    let prompt = agent.systemPrompt + '\n\n';
+    // Start with style normalization for cross-provider consistency
+    let prompt = this.STYLE_NORMALIZATION;
+
+    // Add agent-specific system prompt
+    prompt += agent.systemPrompt + '\n\n';
 
     if (projectContext) {
       prompt += `## Project Context\n${projectContext}\n\n`;

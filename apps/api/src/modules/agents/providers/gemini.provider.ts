@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import {
   LlmGenerateInput,
@@ -6,33 +6,57 @@ import {
   LlmProvider,
   LlmStreamChunk,
 } from './llm-provider.interface';
+import { ProviderKeyService } from '../provider-key.service';
 
 @Injectable()
 export class GeminiProvider implements LlmProvider {
   private readonly logger = new Logger(GeminiProvider.name);
-  private client: GoogleGenerativeAI | null;
+  private client: GoogleGenerativeAI | null = null;
+  private cachedKeyHash: string | null = null;
 
-  constructor() {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
-      this.client = new GoogleGenerativeAI(apiKey);
-      this.logger.log('Gemini client initialized');
-    } else {
-      this.client = null;
-      this.logger.warn(
-        'GEMINI_API_KEY not set - Gemini provider will use stub responses',
+  constructor(
+    @Inject(forwardRef(() => ProviderKeyService))
+    private readonly providerKeyService: ProviderKeyService,
+  ) {
+    this.logger.log('GeminiProvider initialized (will fetch key on first use)');
+  }
+
+  /**
+   * Get or create the Gemini client.
+   * Fetches the API key from database (via ProviderKeyService) or falls back to env var.
+   * Re-creates the client if the key changes.
+   */
+  private async getClient(): Promise<GoogleGenerativeAI> {
+    // Try to get key from database first
+    let apiKey = await this.providerKeyService.getKey('gemini');
+
+    // Fall back to environment variable for backward compatibility
+    if (!apiKey) {
+      apiKey = process.env.GEMINI_API_KEY || null;
+    }
+
+    if (!apiKey) {
+      throw new Error(
+        'Gemini provider not configured: No API key found in database or GEMINI_API_KEY environment variable.',
       );
     }
+
+    // Simple hash to detect key changes (just use first/last chars + length)
+    const keyHash = `${apiKey.substring(0, 4)}...${apiKey.substring(apiKey.length - 4)}:${apiKey.length}`;
+
+    // Re-create client if key changed or doesn't exist
+    if (!this.client || this.cachedKeyHash !== keyHash) {
+      this.client = new GoogleGenerativeAI(apiKey);
+      this.cachedKeyHash = keyHash;
+      this.logger.log('Gemini client initialized/updated with API key');
+    }
+
+    return this.client;
   }
 
   async generate(input: LlmGenerateInput): Promise<LlmGenerateResult> {
     const startedAt = Date.now();
-
-    if (!this.client) {
-      throw new Error(
-        'Gemini provider not configured: GEMINI_API_KEY is missing. Set the API key via environment variable or admin settings.',
-      );
-    }
+    const client = await this.getClient();
 
     const timeoutMs =
       input.timeoutMs ||
@@ -41,7 +65,7 @@ export class GeminiProvider implements LlmProvider {
     try {
       const model = input.model || process.env.GEMINI_MODEL || 'gemini-2.0-flash';
 
-      const genModel = this.client.getGenerativeModel({
+      const genModel = client.getGenerativeModel({
         model,
         generationConfig: {
           maxOutputTokens: input.maxTokens ?? 4096,
@@ -103,16 +127,12 @@ export class GeminiProvider implements LlmProvider {
   }
 
   async *stream(input: LlmGenerateInput): AsyncIterable<LlmStreamChunk> {
-    if (!this.client) {
-      throw new Error(
-        'Gemini provider not configured: GEMINI_API_KEY is missing. Set the API key via environment variable or admin settings.',
-      );
-    }
+    const client = await this.getClient();
 
     try {
       const model = input.model || process.env.GEMINI_MODEL || 'gemini-2.0-flash';
 
-      const genModel = this.client.getGenerativeModel({
+      const genModel = client.getGenerativeModel({
         model,
         generationConfig: {
           maxOutputTokens: input.maxTokens ?? 4096,
@@ -136,13 +156,10 @@ export class GeminiProvider implements LlmProvider {
   }
 
   async countTokens(input: { prompt: string; model: string }): Promise<number> {
-    if (!this.client) {
-      return this.estimateTokens(input.prompt);
-    }
-
     try {
+      const client = await this.getClient();
       const model = input.model || 'gemini-2.0-flash';
-      const genModel = this.client.getGenerativeModel({ model });
+      const genModel = client.getGenerativeModel({ model });
       const result = await genModel.countTokens(input.prompt);
       return result.totalTokens;
     } catch {
@@ -150,12 +167,50 @@ export class GeminiProvider implements LlmProvider {
     }
   }
 
-  updateClient(apiKey: string): void {
-    this.client = new GoogleGenerativeAI(apiKey);
-    this.logger.log('Gemini client re-initialized with new API key');
-  }
-
   private estimateTokens(text: string): number {
     return Math.max(1, Math.ceil(text.length / 4));
+  }
+
+  /**
+   * Test the API connection by making a minimal API call.
+   * Uses countTokens which is free and validates the key.
+   */
+  async testConnection(): Promise<{ success: boolean; message: string; latencyMs: number }> {
+    const startedAt = Date.now();
+    try {
+      const client = await this.getClient();
+
+      // Use countTokens as a free way to verify the key works
+      const genModel = client.getGenerativeModel({ model: 'gemini-2.0-flash' });
+      await genModel.countTokens('test');
+
+      const latencyMs = Date.now() - startedAt;
+      return {
+        success: true,
+        message: 'API key is valid and working',
+        latencyMs,
+      };
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      // Parse common error types
+      let message = errorMessage;
+      if (errorMessage.includes('API_KEY_INVALID') || errorMessage.includes('invalid')) {
+        message = 'Invalid API key';
+      } else if (errorMessage.includes('403') || errorMessage.includes('permission') || errorMessage.includes('PERMISSION_DENIED')) {
+        message = 'API key lacks required permissions';
+      } else if (errorMessage.includes('RATE_LIMIT') || errorMessage.includes('429') || errorMessage.includes('quota')) {
+        message = 'Rate limited - but key appears valid';
+      } else if (errorMessage.includes('not configured')) {
+        message = 'No API key configured';
+      }
+
+      return {
+        success: false,
+        message,
+        latencyMs,
+      };
+    }
   }
 }

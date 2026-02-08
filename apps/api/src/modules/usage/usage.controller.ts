@@ -17,10 +17,9 @@ export class UsageController {
   async list(
     @Headers('authorization') authHeader: string,
     @Query('organizationId') organizationId?: string,
-    @Query('projectId') projectId?: string,
   ) {
     const user = await this.authService.authenticate(authHeader);
-    return this.usageService.list(user, { organizationId, projectId });
+    return this.usageService.list(user, { organizationId });
   }
 
   @Get('summary')
@@ -28,9 +27,8 @@ export class UsageController {
   async summary(
     @Headers('authorization') authHeader: string,
     @Query('organizationId') organizationId?: string,
-    @Query('projectId') projectId?: string,
   ) {
     const user = await this.authService.authenticate(authHeader);
-    return this.usageService.summary(user, { organizationId, projectId });
+    return this.usageService.summary(user, { organizationId });
   }
 }

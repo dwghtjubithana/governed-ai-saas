@@ -247,7 +247,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(response.user);
     setToken(response.accessToken);
     startRefreshPolling();
-    router.push("/dashboard");
+    router.push("/overview");
   };
 
   const logout = () => {

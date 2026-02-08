@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthService } from '../auth/auth.service';
 import { CreateFeedbackDto } from './dto/create-feedback.dto';
@@ -14,7 +14,7 @@ export class FeedbackController {
   ) {}
 
   @Post()
-  @ApiOperation({ summary: 'Submit feedback for a workflow' })
+  @ApiOperation({ summary: 'Submit platform feedback' })
   async create(
     @Headers('authorization') authHeader: string,
     @Body() dto: CreateFeedbackDto,
@@ -23,24 +23,10 @@ export class FeedbackController {
     return this.feedbackService.create(user, dto);
   }
 
-  @Get('workflow/:workflowId')
-  @ApiOperation({ summary: 'Get feedback for a workflow' })
-  async getByWorkflow(
-    @Headers('authorization') authHeader: string,
-    @Param('workflowId') workflowId: string,
-  ) {
+  @Get('mine')
+  @ApiOperation({ summary: 'Get my feedback' })
+  async getMyFeedback(@Headers('authorization') authHeader: string) {
     const user = await this.authService.authenticate(authHeader);
-    return this.feedbackService.getByWorkflow(user, workflowId);
-  }
-
-  @Get('workflow/:workflowId/average')
-  @ApiOperation({ summary: 'Get average rating for a workflow' })
-  async getAverageRating(
-    @Headers('authorization') authHeader: string,
-    @Param('workflowId') workflowId: string,
-  ) {
-    await this.authService.authenticate(authHeader);
-    const average = await this.feedbackService.getAverageRating(workflowId);
-    return { averageRating: average };
+    return this.feedbackService.getMyFeedback(user);
   }
 }

@@ -3,8 +3,8 @@ import "./globals.css";
 import { AuthProvider } from "@/contexts/AuthContext";
 
 export const metadata: Metadata = {
-  title: "Governed AI",
-  description: "Autonomous AI team orchestration platform",
+  title: "Governed AI — Strategy Execution Platform",
+  description: "Governed algorithmic strategy execution for trading and sports betting",
 };
 
 export default function RootLayout({

@@ -5,7 +5,6 @@ import { EmbeddingService } from './embedding.service';
 
 export interface LearningInput {
   organizationId: string;
-  workflowId?: string;
   category: LearningCategory;
   content: string;
   sourceType: LearningSource;
@@ -34,13 +33,12 @@ export class KnowledgeService {
       const vectorStr = this.embeddingService.formatVectorForPg(embedding);
       const result = await this.prisma.$queryRaw<Learning[]>`
         INSERT INTO "Learning" (
-          id, "organizationId", "workflowId", category, content,
+          id, "organizationId", category, content,
           embedding, "sourceType", confidence, "usageCount", "createdAt"
         )
         VALUES (
           gen_random_uuid(),
           ${input.organizationId},
-          ${input.workflowId ?? null},
           ${input.category}::"LearningCategory",
           ${input.content},
           ${vectorStr}::vector,
@@ -57,7 +55,6 @@ export class KnowledgeService {
     return this.prisma.learning.create({
       data: {
         organizationId: input.organizationId,
-        workflowId: input.workflowId,
         category: input.category,
         content: input.content,
         sourceType: input.sourceType,
@@ -84,7 +81,6 @@ export class KnowledgeService {
         SELECT
           id,
           "organizationId",
-          "workflowId",
           category,
           content,
           "sourceType",
@@ -118,70 +114,6 @@ export class KnowledgeService {
       orderBy: [{ confidence: 'desc' }, { usageCount: 'desc' }],
       take: limit,
     });
-  }
-
-  async extractFromWorkflow(
-    workflowId: string,
-    organizationId: string,
-  ): Promise<Learning[]> {
-    const workflow = await this.prisma.workflow.findUnique({
-      where: { id: workflowId },
-      include: {
-        debates: {
-          where: { status: 'consensus_reached' },
-          include: { messages: true },
-        },
-        project: {
-          include: {
-            groundingValidations: {
-              where: { status: 'pass' },
-            },
-          },
-        },
-      },
-    });
-
-    if (!workflow) {
-      return [];
-    }
-
-    const learnings: Learning[] = [];
-
-    for (const debate of workflow.debates) {
-      if (debate.outcome) {
-        const outcomeStr =
-          typeof debate.outcome === 'string'
-            ? debate.outcome
-            : JSON.stringify(debate.outcome);
-        const learning = await this.addLearning({
-          organizationId,
-          workflowId,
-          category: LearningCategory.best_practice,
-          content: `Debate consensus on "${debate.topic}": ${outcomeStr}`,
-          sourceType: LearningSource.debate_outcome,
-          confidence: 0.7,
-        });
-        learnings.push(learning);
-      }
-    }
-
-    for (const validation of workflow.project.groundingValidations) {
-      const reportStr =
-        typeof validation.report === 'string'
-          ? validation.report
-          : JSON.stringify(validation.report);
-      const learning = await this.addLearning({
-        organizationId,
-        workflowId,
-        category: LearningCategory.domain_knowledge,
-        content: `Grounding validation passed: ${reportStr.slice(0, 500)}`,
-        sourceType: LearningSource.grounding_pass,
-        confidence: 0.6,
-      });
-      learnings.push(learning);
-    }
-
-    return learnings;
   }
 
   async getRelevantContext(

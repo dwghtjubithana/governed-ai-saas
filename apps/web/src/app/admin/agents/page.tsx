@@ -16,11 +16,13 @@ import {
   getAgentDetails,
   updateAgentConfidence,
   getLLMSettings,
+  getProviderUsage,
   AgentStats,
   AgentDetails,
   AgentPerformanceSummary,
   LLMProviderConfig,
   AgentConfidenceInfo,
+  ProviderUsageResponse,
 } from "@/lib/admin-api";
 
 export default function AdminAgentsPage() {
@@ -30,6 +32,7 @@ export default function AdminAgentsPage() {
   const [agents, setAgents] = useState<AgentStats[]>([]);
   const [summary, setSummary] = useState<AgentPerformanceSummary | null>(null);
   const [llmSettings, setLlmSettings] = useState<LLMProviderConfig[]>([]);
+  const [providerUsage, setProviderUsage] = useState<ProviderUsageResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,14 +60,16 @@ export default function AdminAgentsPage() {
     setError(null);
     setLoading(true);
     try {
-      const [agentsData, summaryData, llmData] = await Promise.all([
+      const [agentsData, summaryData, llmData, usageData] = await Promise.all([
         getAgents(token),
         getAgentSummary(token),
         getLLMSettings(token),
+        getProviderUsage(token, 7),
       ]);
       setAgents(agentsData);
       setSummary(summaryData);
       setLlmSettings(llmData);
+      setProviderUsage(usageData);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load agent data");
     } finally {
@@ -121,6 +126,8 @@ export default function AdminAgentsPage() {
         return <Badge variant="primary">Anthropic</Badge>;
       case "openai":
         return <Badge variant="success">OpenAI</Badge>;
+      case "gemini":
+        return <Badge variant="warning">Gemini</Badge>;
       default:
         return <Badge variant="default">{provider}</Badge>;
     }
@@ -211,9 +218,95 @@ export default function AdminAgentsPage() {
             </div>
           )}
 
-          {/* LLM Providers */}
+          {/* Actual Provider Usage */}
+          {providerUsage && (
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+                  Actual Provider Usage (Last {providerUsage.period.days} Days)
+                </h2>
+                <span className="text-xs text-[var(--text-tertiary)]">
+                  {providerUsage.totalRequests.toLocaleString()} requests / {providerUsage.totalTokens.toLocaleString()} tokens
+                </span>
+              </div>
+              {providerUsage.note && (
+                <div className="mb-4 p-3 rounded-lg bg-[var(--accent-warning)]/10 border border-[var(--accent-warning)]/20">
+                  <p className="text-sm text-[var(--accent-warning)]">{providerUsage.note}</p>
+                </div>
+              )}
+              <div className="grid gap-4 sm:grid-cols-3">
+                {providerUsage.providers.map((provider) => (
+                  <Card key={provider.provider} padding="md" className="border-t-4" style={{
+                    borderTopColor: provider.provider === 'anthropic'
+                      ? 'var(--accent-primary)'
+                      : provider.provider === 'openai'
+                        ? 'var(--accent-success)'
+                        : 'var(--accent-tertiary)'
+                  }}>
+                    <div className="flex items-center justify-between mb-3">
+                      {getProviderBadge(provider.provider)}
+                      <span className="text-2xl font-bold text-[var(--text-primary)]">
+                        {provider.percentage.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="w-full h-3 bg-[var(--bg-tertiary)] rounded-full overflow-hidden mb-3">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${provider.percentage}%`,
+                          backgroundColor: provider.provider === 'anthropic'
+                            ? 'var(--accent-primary)'
+                            : provider.provider === 'openai'
+                              ? 'var(--accent-success)'
+                              : 'var(--accent-tertiary)'
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-2 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-tertiary)]">Requests:</span>
+                        <span className="text-[var(--text-primary)] font-semibold">
+                          {provider.requests.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-tertiary)]">Tokens:</span>
+                        <span className="text-[var(--text-primary)] font-semibold">
+                          {provider.tokens.toLocaleString()}
+                        </span>
+                      </div>
+                      {provider.models.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-[var(--border-subtle)]">
+                          <p className="text-xs text-[var(--text-tertiary)] mb-1">Models Used:</p>
+                          <div className="space-y-1">
+                            {provider.models.slice(0, 3).map((model) => (
+                              <div key={model.model} className="flex justify-between text-xs">
+                                <span className="font-mono text-[var(--text-secondary)] truncate max-w-[120px]">
+                                  {model.model}
+                                </span>
+                                <span className="text-[var(--text-tertiary)]">
+                                  {model.requests} req
+                                </span>
+                              </div>
+                            ))}
+                            {provider.models.length > 3 && (
+                              <span className="text-xs text-[var(--text-tertiary)]">
+                                +{provider.models.length - 3} more
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* LLM Providers (Configured) */}
           <div>
-            <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">LLM Providers</h2>
+            <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">LLM Provider Configuration</h2>
             <div className="grid gap-4 sm:grid-cols-2">
               {llmSettings.map((provider) => (
                 <Card key={provider.provider} padding="md">
@@ -487,7 +580,7 @@ export default function AdminAgentsPage() {
                           {turn.status}
                         </Badge>
                         <span className="text-[var(--text-secondary)]">
-                          {turn.project?.name || "Unknown Project"}
+                          {turn.id.slice(0, 8)}
                         </span>
                       </div>
                       <div className="text-right">

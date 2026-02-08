@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { AppLayout, PageHeader } from "@/components/AppLayout";
 import { Card } from "@/components/ui/Card";
@@ -9,19 +9,23 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { SkeletonCard } from "@/components/ui/Skeleton";
+import { Modal } from "@/components/ui/Modal";
 import {
   listOrganizations,
   getOrganizationDetails,
+  createOrganization,
   suspendOrganization,
   banOrganization,
   reactivateOrganization,
   AdminOrganization,
   AdminOrganizationDetail,
+  CreateOrganizationData,
 } from "@/lib/admin-api";
 
-export default function AdminOrganizationsPage() {
+function AdminOrganizationsContent() {
   const { token, user, isAdmin, isLoading: authLoading } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [organizations, setOrganizations] = useState<AdminOrganization[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +41,25 @@ export default function AdminOrganizationsPage() {
   const [showReasonForm, setShowReasonForm] = useState<"suspend" | "ban" | null>(null);
   const [reason, setReason] = useState("");
 
+  // Create organization modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newOrg, setNewOrg] = useState<CreateOrganizationData>({
+    name: "",
+    slug: "",
+    plan: "free",
+  });
+
   const isSuperAdmin = user?.role === "super_admin";
+
+  // Check URL for action=create
+  useEffect(() => {
+    if (searchParams.get("action") === "create") {
+      setShowCreateModal(true);
+      // Clean up the URL
+      router.replace("/admin/organizations");
+    }
+  }, [searchParams, router]);
 
   useEffect(() => {
     if (!authLoading && !isAdmin) {
@@ -151,6 +173,30 @@ export default function AdminOrganizationsPage() {
     setReason("");
   };
 
+  const handleCreateOrganization = async () => {
+    if (!token || !newOrg.name || !newOrg.slug) return;
+    setCreating(true);
+    setError(null);
+    try {
+      const result = await createOrganization(token, newOrg);
+      setSuccess(`Organization "${result.name}" created successfully`);
+      setShowCreateModal(false);
+      setNewOrg({ name: "", slug: "", plan: "free" });
+      await loadOrganizations();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create organization");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const generateSlug = (name: string) => {
+    return name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+  };
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case "suspended":
@@ -184,6 +230,14 @@ export default function AdminOrganizationsPage() {
       <PageHeader
         title="Organizations"
         description="Manage all organizations"
+        action={
+          <Button
+            variant="primary"
+            onClick={() => setShowCreateModal(true)}
+          >
+            Create Organization
+          </Button>
+        }
       />
 
       {error && (
@@ -216,18 +270,12 @@ export default function AdminOrganizationsPage() {
             </div>
 
             {/* Stats */}
-            <div className="grid grid-cols-3 gap-4 mb-6 p-4 rounded-lg bg-[var(--bg-secondary)]">
+            <div className="grid grid-cols-2 gap-4 mb-6 p-4 rounded-lg bg-[var(--bg-secondary)]">
               <div className="text-center">
                 <p className="text-2xl font-bold text-[var(--text-primary)]">
                   {selectedOrg._count.members}
                 </p>
                 <p className="text-xs text-[var(--text-tertiary)]">Members</p>
-              </div>
-              <div className="text-center">
-                <p className="text-2xl font-bold text-[var(--text-primary)]">
-                  {selectedOrg._count.projects}
-                </p>
-                <p className="text-xs text-[var(--text-tertiary)]">Projects</p>
               </div>
               <div className="text-center">
                 <p className="text-2xl font-bold text-[var(--text-primary)]">
@@ -386,18 +434,12 @@ export default function AdminOrganizationsPage() {
                   </div>
                   {getPlanBadge(org.plan)}
                 </div>
-                <div className="grid grid-cols-3 gap-4 text-center pt-3 border-t border-[var(--border-subtle)]">
+                <div className="grid grid-cols-2 gap-4 text-center pt-3 border-t border-[var(--border-subtle)]">
                   <div>
                     <p className="text-lg font-semibold text-[var(--text-primary)]">
                       {org._count.members}
                     </p>
                     <p className="text-xs text-[var(--text-tertiary)]">Members</p>
-                  </div>
-                  <div>
-                    <p className="text-lg font-semibold text-[var(--text-primary)]">
-                      {org._count.projects}
-                    </p>
-                    <p className="text-xs text-[var(--text-tertiary)]">Projects</p>
                   </div>
                   <div>
                     <p className="text-lg font-semibold text-[var(--text-primary)]">
@@ -455,6 +497,115 @@ export default function AdminOrganizationsPage() {
           )}
         </>
       )}
+
+      {/* Create Organization Modal */}
+      <Modal
+        isOpen={showCreateModal}
+        onClose={() => {
+          setShowCreateModal(false);
+          setNewOrg({ name: "", slug: "", plan: "free" });
+        }}
+        title="Create New Organization"
+        size="md"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              Organization Name
+            </label>
+            <Input
+              type="text"
+              placeholder="Acme Corporation"
+              value={newOrg.name}
+              onChange={(e) => {
+                const name = e.target.value;
+                setNewOrg({
+                  ...newOrg,
+                  name,
+                  slug: newOrg.slug || generateSlug(name),
+                });
+              }}
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              URL Slug
+            </label>
+            <Input
+              type="text"
+              placeholder="acme-corp"
+              value={newOrg.slug}
+              onChange={(e) => setNewOrg({ ...newOrg, slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "") })}
+            />
+            <p className="text-xs text-[var(--text-tertiary)] mt-1">
+              Only lowercase letters, numbers, and hyphens
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              Plan
+            </label>
+            <select
+              value={newOrg.plan}
+              onChange={(e) => setNewOrg({ ...newOrg, plan: e.target.value as "free" | "starter" | "pro" | "enterprise" })}
+              className="w-full px-3 py-2 rounded-lg border border-[var(--border-primary)] bg-[var(--bg-primary)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]"
+            >
+              <option value="free">Free</option>
+              <option value="starter">Starter</option>
+              <option value="pro">Pro</option>
+              <option value="enterprise">Enterprise</option>
+            </select>
+          </div>
+
+          <p className="text-xs text-[var(--text-tertiary)]">
+            You can add members to this organization after creation.
+          </p>
+
+          <div className="flex gap-2 pt-4">
+            <Button
+              variant="primary"
+              onClick={handleCreateOrganization}
+              disabled={creating || !newOrg.name || !newOrg.slug || newOrg.slug.length < 2}
+              className="flex-1"
+            >
+              {creating ? "Creating..." : "Create Organization"}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowCreateModal(false);
+                setNewOrg({ name: "", slug: "", plan: "free" });
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </AppLayout>
+  );
+}
+
+export default function AdminOrganizationsPage() {
+  return (
+    <Suspense
+      fallback={
+        <AppLayout>
+          <PageHeader
+            title="Organizations"
+            description="Manage all organizations"
+          />
+          <div className="space-y-4">
+            <SkeletonCard />
+            <SkeletonCard />
+            <SkeletonCard />
+          </div>
+        </AppLayout>
+      }
+    >
+      <AdminOrganizationsContent />
+    </Suspense>
   );
 }

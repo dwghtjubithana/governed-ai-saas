@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import {
   LlmGenerateInput,
@@ -6,33 +6,57 @@ import {
   LlmProvider,
   LlmStreamChunk,
 } from './llm-provider.interface';
+import { ProviderKeyService } from '../provider-key.service';
 
 @Injectable()
 export class AnthropicProvider implements LlmProvider {
   private readonly logger = new Logger(AnthropicProvider.name);
-  private readonly client: Anthropic | null;
+  private client: Anthropic | null = null;
+  private cachedKeyHash: string | null = null;
 
-  constructor() {
-    const apiKey = process.env.CLAUDE_API_KEY;
-    if (apiKey) {
-      this.client = new Anthropic({ apiKey });
-      this.logger.log('Anthropic client initialized');
-    } else {
-      this.client = null;
-      this.logger.warn(
-        'CLAUDE_API_KEY not set - Anthropic provider will use stub responses',
+  constructor(
+    @Inject(forwardRef(() => ProviderKeyService))
+    private readonly providerKeyService: ProviderKeyService,
+  ) {
+    this.logger.log('AnthropicProvider initialized (will fetch key on first use)');
+  }
+
+  /**
+   * Get or create the Anthropic client.
+   * Fetches the API key from database (via ProviderKeyService) or falls back to env var.
+   * Re-creates the client if the key changes.
+   */
+  private async getClient(): Promise<Anthropic> {
+    // Try to get key from database first
+    let apiKey = await this.providerKeyService.getKey('anthropic');
+
+    // Fall back to environment variable for backward compatibility
+    if (!apiKey) {
+      apiKey = process.env.CLAUDE_API_KEY || null;
+    }
+
+    if (!apiKey) {
+      throw new Error(
+        'Anthropic provider not configured: No API key found in database or CLAUDE_API_KEY environment variable.',
       );
     }
+
+    // Simple hash to detect key changes (just use first/last chars + length)
+    const keyHash = `${apiKey.substring(0, 4)}...${apiKey.substring(apiKey.length - 4)}:${apiKey.length}`;
+
+    // Re-create client if key changed or doesn't exist
+    if (!this.client || this.cachedKeyHash !== keyHash) {
+      this.client = new Anthropic({ apiKey });
+      this.cachedKeyHash = keyHash;
+      this.logger.log('Anthropic client initialized/updated with API key');
+    }
+
+    return this.client;
   }
 
   async generate(input: LlmGenerateInput): Promise<LlmGenerateResult> {
     const startedAt = Date.now();
-
-    if (!this.client) {
-      throw new Error(
-        'Anthropic provider not configured: CLAUDE_API_KEY is missing. Set the API key via environment variable or admin settings.',
-      );
-    }
+    const client = await this.getClient();
 
     const timeoutMs =
       input.timeoutMs ||
@@ -44,7 +68,7 @@ export class AnthropicProvider implements LlmProvider {
       const model =
         input.model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514';
 
-      const response = await this.client.messages.create(
+      const response = await client.messages.create(
         {
           model,
           max_tokens: input.maxTokens ?? 4096,
@@ -103,17 +127,13 @@ export class AnthropicProvider implements LlmProvider {
   }
 
   async *stream(input: LlmGenerateInput): AsyncIterable<LlmStreamChunk> {
-    if (!this.client) {
-      throw new Error(
-        'Anthropic provider not configured: CLAUDE_API_KEY is missing. Set the API key via environment variable or admin settings.',
-      );
-    }
+    const client = await this.getClient();
 
     try {
       const model =
         input.model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514';
 
-      const stream = this.client.messages.stream({
+      const stream = client.messages.stream({
         model,
         max_tokens: input.maxTokens ?? 4096,
         messages: [{ role: 'user', content: input.prompt }],
@@ -136,12 +156,9 @@ export class AnthropicProvider implements LlmProvider {
   }
 
   async countTokens(input: { prompt: string; model: string }): Promise<number> {
-    if (!this.client) {
-      return this.estimateTokens(input.prompt);
-    }
-
     try {
-      const response = await this.client.messages.countTokens({
+      const client = await this.getClient();
+      const response = await client.messages.countTokens({
         model:
           input.model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-20250514',
         messages: [{ role: 'user', content: input.prompt }],
@@ -156,5 +173,50 @@ export class AnthropicProvider implements LlmProvider {
   private estimateTokens(text: string): number {
     // Rough estimate: ~4 characters per token for English text
     return Math.max(1, Math.ceil(text.length / 4));
+  }
+
+  /**
+   * Test the API connection by making a minimal API call.
+   * Uses countTokens which is cheap/free and validates the key.
+   */
+  async testConnection(): Promise<{ success: boolean; message: string; latencyMs: number }> {
+    const startedAt = Date.now();
+    try {
+      const client = await this.getClient();
+
+      // Use countTokens as a cheap way to verify the key works
+      await client.messages.countTokens({
+        model: 'claude-sonnet-4-20250514',
+        messages: [{ role: 'user', content: 'test' }],
+      });
+
+      const latencyMs = Date.now() - startedAt;
+      return {
+        success: true,
+        message: 'API key is valid and working',
+        latencyMs,
+      };
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      // Parse common error types
+      let message = errorMessage;
+      if (errorMessage.includes('401') || errorMessage.includes('invalid_api_key')) {
+        message = 'Invalid API key';
+      } else if (errorMessage.includes('403') || errorMessage.includes('permission')) {
+        message = 'API key lacks required permissions';
+      } else if (errorMessage.includes('rate_limit') || errorMessage.includes('429')) {
+        message = 'Rate limited - but key appears valid';
+      } else if (errorMessage.includes('not configured')) {
+        message = 'No API key configured';
+      }
+
+      return {
+        success: false,
+        message,
+        latencyMs,
+      };
+    }
   }
 }

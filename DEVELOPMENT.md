@@ -81,7 +81,7 @@ Create/edit `apps/api/.env`:
 
 ```env
 # Database
-DATABASE_URL="postgresql://governed:governed@127.0.0.1:5434/governed?schema=public"
+DATABASE_URL="postgresql://governed:governed@127.0.0.1:5433/governed?schema=public"
 
 # Authentication
 JWT_SECRET="local-dev-secret-change-in-production"
@@ -89,7 +89,7 @@ JWT_EXPIRES_IN="15m"
 
 # Redis (for queues and pub/sub)
 REDIS_HOST="127.0.0.1"
-REDIS_PORT="6382"
+REDIS_PORT="6381"
 
 # LLM Providers (at least one required for full functionality)
 CLAUDE_API_KEY="sk-ant-api03-..."
@@ -254,24 +254,35 @@ governed-ai-saas/
 
 ---
 
-## Current Features (Phase 0-1)
+## Current Features
 
-### Working Now
-- User registration and authentication
+### Platform Core (Phases 0-7)
+- User registration and authentication (JWT)
 - Organization and project management
-- Turn execution with LLM integration
-- Multi-agent routing (Explorer, Implementer, Critic, Skeptic)
-- Artifact storage with versioning
-- Approval workflows
-- Real-time WebSocket updates
-- Grounding validation
+- Autonomous 6-phase workflow orchestration
+- Multi-agent execution with review + cross-verification
+- Multi-format export (PDF, Excel, DOCX)
+- Knowledge graph, user preferences, feedback
+- Admin panel with feature flags, settings
+- Dynamic load balancing across Claude, GPT-4o, Gemini
 
-### Coming Next (Phase 2)
-- Autonomous workflow orchestration
-- Project classification (dev/legal/research/creative)
-- Multi-agent brainstorming with debates
-- Checkpoint/resume for long projects
-- Web search integration
+### Trading Lane (Phase 8.2)
+- Strategy versioning with clone/promote/rollback
+- Portfolio combinations with allocation weights
+- Real backtest engine (Alpha Vantage market data, SMA/RSI/Breakout signals)
+- Paper trading simulator (BullMQ tick loop, position management)
+- Live trading (MetaApi SDK + REST Bridge connectors)
+- Risk controls (daily loss, drawdown, max positions)
+- Trading dashboards with equity charts and position tables
+- Connector setup wizard (MetaApi or REST Bridge)
+
+### Sports Betting Lane (Phase 8.2)
+- Paper betting engine (event generation, probabilistic settlement)
+- Live betting (Betfair Exchange API + REST Bridge connectors)
+- Betting risk controls (daily loss, drawdown, exposure, min edge)
+- Betting dashboards with bankroll charts and bet tables
+- Bookmaker setup wizard (Betfair or REST Bridge)
+- Lane-aware deployment dispatch
 
 ---
 

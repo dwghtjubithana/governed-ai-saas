@@ -11,16 +11,6 @@ export interface SystemStats {
     total: number;
     byPlan: Record<string, number>;
   };
-  projects: {
-    total: number;
-    active: number;
-    byStatus: Record<string, number>;
-  };
-  workflows: {
-    total: number;
-    byPhase: Record<string, number>;
-    avgTokensUsed: number;
-  };
   security: {
     recentSecurityEvents: number;
     failedLogins24h: number;
@@ -32,10 +22,8 @@ export interface SystemHealth {
   status: "healthy" | "degraded" | "unhealthy";
   timestamp: string;
   metrics: {
-    activeWorkflows: number;
-    queuedTurns: number;
-    executingTurns: number;
-    failedTurnsLastHour: number;
+    activeStrategies: number;
+    activeDeployments: number;
     eventsLastHour: number;
     securityEventsLastDay: number;
   };
@@ -50,7 +38,6 @@ export interface AdminUser {
   updatedAt: string;
   _count: {
     memberships: number;
-    createdProjects: number;
   };
 }
 
@@ -70,7 +57,6 @@ export interface AdminUserDetail extends AdminUser {
 export interface AuditEvent {
   id: string;
   organizationId: string;
-  projectId: string | null;
   action: string;
   actorId: string | null;
   actorType: string;
@@ -105,7 +91,6 @@ export interface AdminOrganization {
   updatedAt: string;
   _count: {
     members: number;
-    projects: number;
     auditEvents: number;
   };
 }
@@ -148,6 +133,33 @@ export async function getUser(
   return apiFetch<AdminUserDetail>(`/api/v1/admin/users/${userId}`, { token });
 }
 
+export interface CreateUserData {
+  email: string;
+  name: string;
+  password: string;
+  role?: "user" | "admin" | "super_admin";
+}
+
+export interface CreateUserResult {
+  user: AdminUser;
+  personalOrganization: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+}
+
+export async function createUser(
+  token: string,
+  data: CreateUserData
+): Promise<CreateUserResult> {
+  return apiFetch<CreateUserResult>("/api/v1/admin/users", {
+    token,
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
 export async function updateUserRole(
   token: string,
   userId: string,
@@ -183,6 +195,231 @@ export async function listOrganizations(
 
   const query = params.toString();
   return apiFetch(`/api/v1/admin/organizations${query ? `?${query}` : ""}`, { token });
+}
+
+export interface CreateOrganizationData {
+  name: string;
+  slug: string;
+  plan?: "free" | "starter" | "pro" | "enterprise";
+  ownerId?: string;
+}
+
+export async function createOrganization(
+  token: string,
+  data: CreateOrganizationData
+): Promise<AdminOrganization> {
+  return apiFetch<AdminOrganization>("/api/v1/admin/organizations", {
+    token,
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export interface LaneProfile {
+  id: string;
+  organizationId: string;
+  name: string;
+  description: string | null;
+  isDefault: boolean;
+  isActive: boolean;
+  profile: Record<string, unknown>;
+  createdById: string | null;
+  createdAt: string;
+  updatedAt: string;
+  currentVersion?: number;
+}
+
+export interface LaneProfileVersion {
+  id: string;
+  profileId: string;
+  version: number;
+  snapshot: Record<string, unknown>;
+  action: string;
+  note: string | null;
+  createdById: string | null;
+  createdAt: string;
+}
+
+export interface CreateLaneProfileData {
+  organizationId: string;
+  name: string;
+  description?: string;
+  isDefault?: boolean;
+  profile: Record<string, unknown>;
+}
+
+export interface UpdateLaneProfileData {
+  name?: string;
+  description?: string;
+  isDefault?: boolean;
+  isActive?: boolean;
+  profile?: Record<string, unknown>;
+}
+
+export async function listTradingBrokerProfiles(
+  token: string,
+  organizationId: string
+): Promise<LaneProfile[]> {
+  return apiFetch<LaneProfile[]>(
+    `/api/v1/admin/lanes/trading/profiles?organizationId=${organizationId}`,
+    { token }
+  );
+}
+
+export async function createTradingBrokerProfile(
+  token: string,
+  data: CreateLaneProfileData
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>("/api/v1/admin/lanes/trading/profiles", {
+    token,
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateTradingBrokerProfile(
+  token: string,
+  profileId: string,
+  data: UpdateLaneProfileData
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>(`/api/v1/admin/lanes/trading/profiles/${profileId}`, {
+    token,
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function toggleTradingBrokerProfile(
+  token: string,
+  profileId: string,
+  active: boolean
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>(
+    `/api/v1/admin/lanes/trading/profiles/${profileId}/toggle-active`,
+    {
+      token,
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    }
+  );
+}
+
+export async function deleteTradingBrokerProfile(
+  token: string,
+  profileId: string
+): Promise<{ deleted: boolean }> {
+  return apiFetch(`/api/v1/admin/lanes/trading/profiles/${profileId}`, {
+    token,
+    method: "DELETE",
+  });
+}
+
+export async function listTradingBrokerProfileVersions(
+  token: string,
+  profileId: string
+): Promise<LaneProfileVersion[]> {
+  return apiFetch<LaneProfileVersion[]>(
+    `/api/v1/admin/lanes/trading/profiles/${profileId}/versions`,
+    { token }
+  );
+}
+
+export async function rollbackTradingBrokerProfileVersion(
+  token: string,
+  profileId: string,
+  version: number
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>(
+    `/api/v1/admin/lanes/trading/profiles/${profileId}/rollback`,
+    {
+      token,
+      method: "POST",
+      body: JSON.stringify({ version }),
+    }
+  );
+}
+
+export async function listSportsBookmakerProfiles(
+  token: string,
+  organizationId: string
+): Promise<LaneProfile[]> {
+  return apiFetch<LaneProfile[]>(
+    `/api/v1/admin/lanes/sports/profiles?organizationId=${organizationId}`,
+    { token }
+  );
+}
+
+export async function createSportsBookmakerProfile(
+  token: string,
+  data: CreateLaneProfileData
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>("/api/v1/admin/lanes/sports/profiles", {
+    token,
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateSportsBookmakerProfile(
+  token: string,
+  profileId: string,
+  data: UpdateLaneProfileData
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>(`/api/v1/admin/lanes/sports/profiles/${profileId}`, {
+    token,
+    method: "PUT",
+    body: JSON.stringify(data),
+  });
+}
+
+export async function toggleSportsBookmakerProfile(
+  token: string,
+  profileId: string,
+  active: boolean
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>(
+    `/api/v1/admin/lanes/sports/profiles/${profileId}/toggle-active`,
+    {
+      token,
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    }
+  );
+}
+
+export async function deleteSportsBookmakerProfile(
+  token: string,
+  profileId: string
+): Promise<{ deleted: boolean }> {
+  return apiFetch(`/api/v1/admin/lanes/sports/profiles/${profileId}`, {
+    token,
+    method: "DELETE",
+  });
+}
+
+export async function listSportsBookmakerProfileVersions(
+  token: string,
+  profileId: string
+): Promise<LaneProfileVersion[]> {
+  return apiFetch<LaneProfileVersion[]>(
+    `/api/v1/admin/lanes/sports/profiles/${profileId}/versions`,
+    { token }
+  );
+}
+
+export async function rollbackSportsBookmakerProfileVersion(
+  token: string,
+  profileId: string,
+  version: number
+): Promise<LaneProfile> {
+  return apiFetch<LaneProfile>(
+    `/api/v1/admin/lanes/sports/profiles/${profileId}/rollback`,
+    {
+      token,
+      method: "POST",
+      body: JSON.stringify({ version }),
+    }
+  );
 }
 
 export async function getSecurityLogs(
@@ -244,10 +481,6 @@ export interface AgentDetails extends AgentStats {
     status: string;
     durationMs: number | null;
     createdAt: string;
-    project: {
-      id: string;
-      name: string;
-    };
   }[];
 }
 
@@ -577,203 +810,6 @@ export async function resetRateLimitProvider(
 }
 
 // ============================================================================
-// Project & Workflow Administration Types & Functions
-// ============================================================================
-
-export interface AdminProject {
-  id: string;
-  name: string;
-  intent: string;
-  status: string;
-  projectType: string | null;
-  createdAt: string;
-  updatedAt: string;
-  organization: {
-    id: string;
-    name: string;
-    slug: string;
-  };
-  createdBy: {
-    id: string;
-    name: string;
-    email: string;
-  };
-  _count: {
-    workflows: number;
-    turns: number;
-    artifacts: number;
-  };
-}
-
-export interface AdminProjectDetail extends AdminProject {
-  organization: {
-    id: string;
-    name: string;
-    slug: string;
-    plan: string;
-  };
-  workflows: {
-    id: string;
-    currentPhase: string;
-    tokensUsed: number;
-    tokenBudget: number;
-    startedAt: string;
-    completedAt: string | null;
-    failedAt: string | null;
-  }[];
-  artifacts: {
-    id: string;
-    name: string;
-    type: string;
-    createdAt: string;
-  }[];
-  _count: {
-    workflows: number;
-    turns: number;
-    artifacts: number;
-    checkpoints: number;
-  };
-  totalTokensUsed: number;
-}
-
-export interface AdminWorkflow {
-  id: string;
-  currentPhase: string;
-  tokensUsed: number;
-  tokenBudget: number;
-  startedAt: string;
-  completedAt: string | null;
-  failedAt: string | null;
-  createdAt: string;
-  project: {
-    id: string;
-    name: string;
-    organization: {
-      id: string;
-      name: string;
-    };
-  };
-  _count: {
-    turns: number;
-  };
-}
-
-export interface AdminWorkflowDetail extends AdminWorkflow {
-  project: {
-    id: string;
-    name: string;
-    intent: string;
-    organization: {
-      id: string;
-      name: string;
-      slug: string;
-    };
-    createdBy: {
-      id: string;
-      name: string;
-      email: string;
-    };
-  };
-  turns: {
-    id: string;
-    agentName: string;
-    status: string;
-    durationMs: number | null;
-    createdAt: string;
-  }[];
-}
-
-export async function listProjects(
-  token: string,
-  options: {
-    page?: number;
-    limit?: number;
-    search?: string;
-    status?: string;
-    organizationId?: string;
-  } = {}
-): Promise<{ projects: AdminProject[] } & PaginatedResponse<AdminProject>> {
-  const params = new URLSearchParams();
-  if (options.page) params.set("page", String(options.page));
-  if (options.limit) params.set("limit", String(options.limit));
-  if (options.search) params.set("search", options.search);
-  if (options.status) params.set("status", options.status);
-  if (options.organizationId) params.set("organizationId", options.organizationId);
-
-  const query = params.toString();
-  return apiFetch(`/api/v1/admin/projects${query ? `?${query}` : ""}`, { token });
-}
-
-export async function getProjectDetails(
-  token: string,
-  projectId: string
-): Promise<AdminProjectDetail> {
-  return apiFetch<AdminProjectDetail>(`/api/v1/admin/projects/${projectId}`, { token });
-}
-
-export async function archiveProject(
-  token: string,
-  projectId: string,
-  reason?: string
-): Promise<AdminProject> {
-  return apiFetch<AdminProject>(`/api/v1/admin/projects/${projectId}/archive`, {
-    token,
-    method: "POST",
-    body: JSON.stringify({ reason }),
-  });
-}
-
-export async function restoreProject(
-  token: string,
-  projectId: string
-): Promise<AdminProject> {
-  return apiFetch<AdminProject>(`/api/v1/admin/projects/${projectId}/restore`, {
-    token,
-    method: "POST",
-  });
-}
-
-export async function listWorkflows(
-  token: string,
-  options: {
-    page?: number;
-    limit?: number;
-    status?: "active" | "completed" | "failed";
-    phase?: string;
-    projectId?: string;
-  } = {}
-): Promise<{ workflows: AdminWorkflow[] } & PaginatedResponse<AdminWorkflow>> {
-  const params = new URLSearchParams();
-  if (options.page) params.set("page", String(options.page));
-  if (options.limit) params.set("limit", String(options.limit));
-  if (options.status) params.set("status", options.status);
-  if (options.phase) params.set("phase", options.phase);
-  if (options.projectId) params.set("projectId", options.projectId);
-
-  const query = params.toString();
-  return apiFetch(`/api/v1/admin/workflows${query ? `?${query}` : ""}`, { token });
-}
-
-export async function getWorkflowDetails(
-  token: string,
-  workflowId: string
-): Promise<AdminWorkflowDetail> {
-  return apiFetch<AdminWorkflowDetail>(`/api/v1/admin/workflows/${workflowId}`, { token });
-}
-
-export async function cancelWorkflow(
-  token: string,
-  workflowId: string,
-  reason?: string
-): Promise<AdminWorkflow> {
-  return apiFetch<AdminWorkflow>(`/api/v1/admin/workflows/${workflowId}/cancel`, {
-    token,
-    method: "POST",
-    body: JSON.stringify({ reason }),
-  });
-}
-
-// ============================================================================
 // Provider Key Management
 // ============================================================================
 
@@ -839,6 +875,57 @@ export async function getUsageByProvider(
   );
 }
 
+// Provider Health Status
+export interface ProviderHealthStatus {
+  provider: string;
+  hasKey: boolean;
+  isEnabled: boolean;
+  keySource: "database" | "env_legacy" | "none";
+  warning?: string;
+}
+
+export interface ProviderHealthResponse {
+  providers: ProviderHealthStatus[];
+  hasLegacyEnvKeys: boolean;
+  migrationRequired: boolean;
+}
+
+export async function getProviderHealthStatus(token: string): Promise<ProviderHealthResponse> {
+  return apiFetch<ProviderHealthResponse>("/api/v1/admin/provider-keys/health", { token });
+}
+
+export interface MigrationResult {
+  migrated: string[];
+  skipped: string[];
+  errors: string[];
+}
+
+export async function migrateEnvKeysToDb(token: string): Promise<MigrationResult> {
+  return apiFetch<MigrationResult>("/api/v1/admin/provider-keys/migrate", {
+    token,
+    method: "POST",
+  });
+}
+
+// Test Provider Key
+export interface ProviderKeyTestResult {
+  provider: string;
+  success: boolean;
+  message: string;
+  latencyMs: number;
+  testedAt: string;
+}
+
+export async function testProviderKey(
+  token: string,
+  provider: string
+): Promise<ProviderKeyTestResult> {
+  return apiFetch<ProviderKeyTestResult>(`/api/v1/admin/provider-keys/${provider}/test`, {
+    token,
+    method: "POST",
+  });
+}
+
 // ============================================================================
 // Load Balancer Weights
 // ============================================================================
@@ -860,6 +947,8 @@ export interface ProviderUsageInfo {
   consecutiveErrors: number;
   requestsUsed: number;
   tokensUsed: number;
+  lastError: string | null;
+  lastErrorTime: number | null;
 }
 
 export interface LoadBalancerWeights {
@@ -895,4 +984,92 @@ export async function updateLoadBalancerWeights(
     method: "PUT",
     body: JSON.stringify(weights),
   });
+}
+
+// ============================================================================
+// Actual Provider Usage Stats (from UsageRecord)
+// ============================================================================
+
+export interface ProviderModelUsage {
+  model: string;
+  tokens: number;
+  requests: number;
+}
+
+export interface ActualProviderUsage {
+  provider: string;
+  tokens: number;
+  requests: number;
+  percentage: number;
+  models: ProviderModelUsage[];
+}
+
+export interface ProviderUsageResponse {
+  providers: ActualProviderUsage[];
+  period: {
+    days: number;
+    start: string;
+    end: string;
+  };
+  totalTokens: number;
+  totalRequests: number;
+  note?: string;
+}
+
+export async function getProviderUsage(
+  token: string,
+  days: number = 7
+): Promise<ProviderUsageResponse> {
+  return apiFetch<ProviderUsageResponse>(
+    `/api/v1/admin/llm/provider-usage?days=${days}`,
+    { token }
+  );
+}
+
+// ============================================================================
+// Provider Performance Analytics (tracks which AI performs best)
+// ============================================================================
+
+export interface ProviderPerformanceStats {
+  provider: string;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  successRate: number;
+  fallbackCount: number;
+  fallbackRate: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalTokens: number;
+  avgLatencyMs: number;
+  avgDurationMs: number;
+}
+
+export interface AgentProviderStats {
+  agentName: string;
+  provider: string;
+  requestCount: number;
+  avgLatencyMs: number;
+  avgDurationMs: number;
+  totalTokens: number;
+}
+
+export interface ProviderPerformanceResponse {
+  providers: ProviderPerformanceStats[];
+  byAgent: AgentProviderStats[];
+  period: {
+    days: number;
+    start: string;
+    end: string;
+  };
+}
+
+export async function getProviderPerformance(
+  token: string,
+  days: number = 7
+): Promise<ProviderPerformanceResponse> {
+  return apiFetch<ProviderPerformanceResponse>(
+    `/api/v1/admin/provider-performance?days=${days}`,
+    { token }
+  );
 }

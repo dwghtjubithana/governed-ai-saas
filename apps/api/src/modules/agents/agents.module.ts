@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
-import { ProjectsModule } from '../projects/projects.module';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { AgentRegistryService } from './agent-registry.service';
 import { AgentsController } from './agents.controller';
@@ -16,7 +15,7 @@ import { OpenAiProvider } from './providers/openai.provider';
 import { GeminiProvider } from './providers/gemini.provider';
 
 @Module({
-  imports: [AuthModule, ProjectsModule, PrismaModule],
+  imports: [AuthModule, PrismaModule],
   controllers: [AgentsController],
   providers: [
     AgentRegistryService,
@@ -40,6 +39,9 @@ import { GeminiProvider } from './providers/gemini.provider';
     RateLimitManagerService,
     ProviderKeyService,
     LoadBalancerService,
+    AnthropicProvider,
+    OpenAiProvider,
+    GeminiProvider,
   ],
 })
 export class AgentsModule {}

@@ -26,8 +26,15 @@ export type LlmStreamChunk = {
   done: boolean;
 };
 
+export type LlmConnectionTestResult = {
+  success: boolean;
+  message: string;
+  latencyMs: number;
+};
+
 export interface LlmProvider {
   generate(input: LlmGenerateInput): Promise<LlmGenerateResult>;
   stream(input: LlmGenerateInput): AsyncIterable<LlmStreamChunk>;
   countTokens(input: { prompt: string; model: string }): Promise<number>;
+  testConnection(): Promise<LlmConnectionTestResult>;
 }

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { AppLayout, PageHeader } from "@/components/AppLayout";
 import { Card } from "@/components/ui/Card";
@@ -13,6 +13,7 @@ import { SkeletonCard } from "@/components/ui/Skeleton";
 import {
   listUsers,
   getUser,
+  createUser,
   updateUserRole,
   toggleUserStatus,
   startImpersonation,
@@ -21,11 +22,13 @@ import {
   AdminUser,
   AdminUserDetail,
   ImpersonationSession,
+  CreateUserData,
 } from "@/lib/admin-api";
 
-export default function AdminUsersPage() {
+function AdminUsersContent() {
   const { token, isAdmin, isSuperAdmin, user: currentUser, isLoading: authLoading } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +50,25 @@ export default function AdminUsersPage() {
   const [activeSessions, setActiveSessions] = useState<ImpersonationSession[]>([]);
   const [showSessions, setShowSessions] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Create user modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newUser, setNewUser] = useState<CreateUserData>({
+    email: "",
+    name: "",
+    password: "",
+    role: "user",
+  });
+
+  // Check URL for action=create
+  useEffect(() => {
+    if (searchParams.get("action") === "create") {
+      setShowCreateModal(true);
+      // Clean up the URL
+      router.replace("/admin/users");
+    }
+  }, [searchParams, router]);
 
   useEffect(() => {
     if (!authLoading && !isAdmin) {
@@ -180,6 +202,23 @@ export default function AdminUsersPage() {
     }
   }, [token, isSuperAdmin]);
 
+  const handleCreateUser = async () => {
+    if (!token || !newUser.email || !newUser.name || !newUser.password) return;
+    setCreating(true);
+    setError(null);
+    try {
+      const result = await createUser(token, newUser);
+      setSuccess(`User "${result.user.name}" created successfully with personal organization "${result.personalOrganization.name}"`);
+      setShowCreateModal(false);
+      setNewUser({ email: "", name: "", password: "", role: "user" });
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create user");
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const getRoleBadgeVariant = (role: string) => {
     switch (role) {
       case "super_admin":
@@ -201,14 +240,22 @@ export default function AdminUsersPage() {
         title="User Management"
         description="Manage users and their roles"
         action={
-          isSuperAdmin && activeSessions.length > 0 ? (
+          <div className="flex gap-2">
+            {isSuperAdmin && activeSessions.length > 0 && (
+              <Button
+                variant="secondary"
+                onClick={() => setShowSessions(true)}
+              >
+                Active Sessions ({activeSessions.length})
+              </Button>
+            )}
             <Button
-              variant="secondary"
-              onClick={() => setShowSessions(true)}
+              variant="primary"
+              onClick={() => setShowCreateModal(true)}
             >
-              Active Sessions ({activeSessions.length})
+              Create User
             </Button>
-          ) : undefined
+          </div>
         }
       />
 
@@ -258,9 +305,6 @@ export default function AdminUsersPage() {
                       Organizations
                     </th>
                     <th className="text-left p-4 text-sm font-medium text-[var(--text-secondary)]">
-                      Projects
-                    </th>
-                    <th className="text-left p-4 text-sm font-medium text-[var(--text-secondary)]">
                       Joined
                     </th>
                     <th className="text-right p-4 text-sm font-medium text-[var(--text-secondary)]">
@@ -292,9 +336,6 @@ export default function AdminUsersPage() {
                       </td>
                       <td className="p-4 text-[var(--text-secondary)]">
                         {user._count.memberships}
-                      </td>
-                      <td className="p-4 text-[var(--text-secondary)]">
-                        {user._count.createdProjects}
                       </td>
                       <td className="p-4 text-[var(--text-tertiary)] text-sm">
                         {new Date(user.createdAt).toLocaleDateString()}
@@ -567,6 +608,113 @@ export default function AdminUsersPage() {
           )}
         </div>
       </Modal>
+
+      {/* Create User Modal */}
+      <Modal
+        isOpen={showCreateModal}
+        onClose={() => {
+          setShowCreateModal(false);
+          setNewUser({ email: "", name: "", password: "", role: "user" });
+        }}
+        title="Create New User"
+        size="md"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              Email Address
+            </label>
+            <Input
+              type="email"
+              placeholder="user@example.com"
+              value={newUser.email}
+              onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              Full Name
+            </label>
+            <Input
+              type="text"
+              placeholder="John Doe"
+              value={newUser.name}
+              onChange={(e) => setNewUser({ ...newUser, name: e.target.value })}
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              Password
+            </label>
+            <Input
+              type="password"
+              placeholder="Minimum 8 characters"
+              value={newUser.password}
+              onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1">
+              Role
+            </label>
+            <select
+              value={newUser.role}
+              onChange={(e) => setNewUser({ ...newUser, role: e.target.value as "user" | "admin" | "super_admin" })}
+              className="w-full px-3 py-2 rounded-lg border border-[var(--border-primary)] bg-[var(--bg-primary)] text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]"
+            >
+              <option value="user">User</option>
+              <option value="admin">Admin</option>
+              {isSuperAdmin && <option value="super_admin">Super Admin</option>}
+            </select>
+          </div>
+
+          <p className="text-xs text-[var(--text-tertiary)]">
+            A personal organization will be automatically created for the new user.
+          </p>
+
+          <div className="flex gap-2 pt-4">
+            <Button
+              variant="primary"
+              onClick={handleCreateUser}
+              disabled={creating || !newUser.email || !newUser.name || newUser.password.length < 8}
+              className="flex-1"
+            >
+              {creating ? "Creating..." : "Create User"}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowCreateModal(false);
+                setNewUser({ email: "", name: "", password: "", role: "user" });
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </AppLayout>
+  );
+}
+
+export default function AdminUsersPage() {
+  return (
+    <Suspense
+      fallback={
+        <AppLayout>
+          <PageHeader title="Users" description="Manage system users" />
+          <div className="space-y-4">
+            <SkeletonCard />
+            <SkeletonCard />
+            <SkeletonCard />
+          </div>
+        </AppLayout>
+      }
+    >
+      <AdminUsersContent />
+    </Suspense>
   );
 }

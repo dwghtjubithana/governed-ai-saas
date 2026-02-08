@@ -11,7 +11,6 @@ type AuthUser = { id: string; email: string; name: string };
 
 type AuditEventInput = {
   organizationId: string;
-  projectId?: string | null;
   action: string;
   actorId?: string | null;
   actorType: ActorType;
@@ -49,7 +48,6 @@ export class AuditService {
     return this.prisma.auditEvent.create({
       data: {
         organizationId: input.organizationId,
-        projectId: input.projectId ?? null,
         action: input.action,
         actorId: input.actorId ?? null,
         actorType: input.actorType,
@@ -117,7 +115,7 @@ export class AuditService {
 
   async list(
     user: AuthUser,
-    filters: { organizationId?: string; projectId?: string },
+    filters: { organizationId?: string },
   ): Promise<AuditEvent[]> {
     const orgIds = await this.getUserOrgIds(user);
 
@@ -128,7 +126,6 @@ export class AuditService {
     return this.prisma.auditEvent.findMany({
       where: {
         organizationId: filters.organizationId ?? { in: orgIds },
-        projectId: filters.projectId,
       },
       orderBy: { timestamp: 'desc' },
     });

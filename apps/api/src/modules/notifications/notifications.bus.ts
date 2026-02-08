@@ -35,14 +35,28 @@ export async function publishNotification(
 }
 
 export async function closeNotificationsBus(): Promise<void> {
-  const tasks: Promise<unknown>[] = [];
-  if (subscriber) {
-    tasks.push(subscriber.quit());
-    subscriber = undefined;
-  }
-  if (publisher) {
-    tasks.push(publisher.quit());
-    publisher = undefined;
-  }
-  await Promise.allSettled(tasks);
+  const closeClient = async (client: IORedis | undefined): Promise<void> => {
+    if (!client) return;
+    try {
+      // Prefer graceful shutdown, but don't block test/process teardown.
+      await Promise.race([
+        client.quit(),
+        new Promise<void>((resolve) => setTimeout(resolve, 500)),
+      ]);
+    } catch {
+      // Ignore and force disconnect below.
+    } finally {
+      client.disconnect();
+    }
+  };
+
+  const currentSubscriber = subscriber;
+  const currentPublisher = publisher;
+  subscriber = undefined;
+  publisher = undefined;
+
+  await Promise.allSettled([
+    closeClient(currentSubscriber),
+    closeClient(currentPublisher),
+  ]);
 }

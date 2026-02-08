@@ -17,10 +17,9 @@ export class AuditController {
   async list(
     @Headers('authorization') authHeader: string,
     @Query('organizationId') organizationId?: string,
-    @Query('projectId') projectId?: string,
   ) {
     const user = await this.authService.authenticate(authHeader);
-    return this.auditService.list(user, { organizationId, projectId });
+    return this.auditService.list(user, { organizationId });
   }
 
   @Get(':id')

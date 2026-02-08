@@ -1,0 +1,202 @@
+{
+  "profiles": [
+    {
+      "name": "OANDA XAUUSD",
+      "description": "VERIFY: OANDA XAUUSD scalping profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "XAUUSD",
+          "spreadPips": 2.5,
+          "minLot": 0.01,
+          "maxLot": 10,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 0.4
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 4,
+          "maxSlippagePips": 1.5
+        }
+      }
+    },
+    {
+      "name": "OANDA BTCUSD",
+      "description": "VERIFY: OANDA BTCUSD short-term profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "BTCUSD",
+          "spreadPips": 35,
+          "minLot": 0.01,
+          "maxLot": 5,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 2
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 60,
+          "maxSlippagePips": 5
+        }
+      }
+    },
+    {
+      "name": "OANDA EURUSD",
+      "description": "VERIFY: OANDA EURUSD scalping profile",
+      "isDefault": true,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "EURUSD",
+          "spreadPips": 1.2,
+          "minLot": 0.01,
+          "maxLot": 10,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 0.2
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 2.5,
+          "maxSlippagePips": 1
+        }
+      }
+    },
+    {
+      "name": "Vantage XAUUSD",
+      "description": "VERIFY: Vantage XAUUSD scalping profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "XAUUSD",
+          "spreadPips": 2.2,
+          "minLot": 0.01,
+          "maxLot": 10,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 0.4
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 3.5,
+          "maxSlippagePips": 1.5
+        }
+      }
+    },
+    {
+      "name": "Vantage BTCUSD",
+      "description": "VERIFY: Vantage BTCUSD short-term profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "BTCUSD",
+          "spreadPips": 30,
+          "minLot": 0.01,
+          "maxLot": 5,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 2
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 55,
+          "maxSlippagePips": 5
+        }
+      }
+    },
+    {
+      "name": "Vantage EURUSD",
+      "description": "VERIFY: Vantage EURUSD scalping profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "EURUSD",
+          "spreadPips": 1,
+          "minLot": 0.01,
+          "maxLot": 10,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 0.2
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 2,
+          "maxSlippagePips": 1
+        }
+      }
+    },
+    {
+      "name": "Exness XAUUSD",
+      "description": "VERIFY: Exness XAUUSD scalping profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "XAUUSD",
+          "spreadPips": 2.4,
+          "minLot": 0.01,
+          "maxLot": 20,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 0.5
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 4,
+          "maxSlippagePips": 1.8
+        }
+      }
+    },
+    {
+      "name": "Exness BTCUSD",
+      "description": "VERIFY: Exness BTCUSD short-term profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "BTCUSD",
+          "spreadPips": 28,
+          "minLot": 0.01,
+          "maxLot": 5,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 2
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 50,
+          "maxSlippagePips": 5
+        }
+      }
+    },
+    {
+      "name": "Exness EURUSD",
+      "description": "VERIFY: Exness EURUSD scalping profile",
+      "isDefault": false,
+      "profile": {
+        "brokerProfile": {
+          "symbol": "EURUSD",
+          "spreadPips": 1.1,
+          "minLot": 0.01,
+          "maxLot": 20,
+          "lotStep": 0.01
+        },
+        "strategySpec": {
+          "lotSize": 0.01,
+          "expectedSlippagePips": 0.25
+        },
+        "riskPolicy": {
+          "maxSpreadPips": 2.2,
+          "maxSlippagePips": 1.2
+        }
+      }
+    }
+  ]
+}

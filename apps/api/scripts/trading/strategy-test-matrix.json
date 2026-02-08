@@ -1,0 +1,41 @@
+{
+  "batchId": "trading-batch-${DATE}",
+  "symbols": ["XAUUSD", "BTCUSD", "EURUSD"],
+  "timeframes": ["M5", "M15", "H1"],
+  "startDate": null,
+  "endDate": null,
+  "baseConfig": {
+    "lotSize": 0.01,
+    "spreadPips": null,
+    "slippagePips": null,
+    "commissionPerLot": null,
+    "useMultiTimeframe": false,
+    "useRegimeFilter": false
+  },
+  "strategies": [
+    {
+      "strategyType": "sma_crossover",
+      "params": { "fastPeriod": 10, "slowPeriod": 20 }
+    },
+    {
+      "strategyType": "rsi_reversal",
+      "params": { "rsiPeriod": 14, "rsiOverbought": 70, "rsiOversold": 30 }
+    },
+    {
+      "strategyType": "breakout",
+      "params": { "lookbackPeriod": 20 }
+    },
+    {
+      "strategyType": "macd_crossover",
+      "params": { "macdFast": 12, "macdSlow": 26, "macdSignal": 9 }
+    },
+    {
+      "strategyType": "bollinger_bounce",
+      "params": { "bbPeriod": 20, "bbStdDev": 2 }
+    },
+    {
+      "strategyType": "supertrend",
+      "params": { "supertrendPeriod": 10, "supertrendMultiplier": 3 }
+    }
+  ]
+}

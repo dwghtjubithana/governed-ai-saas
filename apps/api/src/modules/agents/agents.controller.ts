@@ -1,7 +1,6 @@
 import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthService } from '../auth/auth.service';
-import { ProjectsService } from '../projects/projects.service';
 import { RoutingSuggestDto } from './dto/routing-suggest.dto';
 import { AgentsService } from './agents.service';
 import { SupervisorService } from './supervisor.service';
@@ -16,7 +15,6 @@ import {
 export class AgentsController {
   constructor(
     private readonly authService: AuthService,
-    private readonly projectsService: ProjectsService,
     private readonly agentsService: AgentsService,
     private readonly supervisorService: SupervisorService,
     private readonly rateLimitManager: RateLimitManagerService,
@@ -39,19 +37,17 @@ export class AgentsController {
     return this.agentsService.getAgent(name);
   }
 
-  @Post('projects/:projectId/routing/suggest')
+  @Post('routing/suggest')
   @ApiOperation({ summary: 'Suggest an agent for an objective' })
   async suggest(
     @Headers('authorization') authHeader: string,
-    @Param('projectId') projectId: string,
     @Body() dto: RoutingSuggestDto,
   ) {
-    const user = await this.authService.authenticate(authHeader);
-    await this.projectsService.get(user, projectId);
+    await this.authService.authenticate(authHeader);
     return this.supervisorService.suggestAgent(dto.objective);
   }
 
-  // Phase 7.7: Rate limit management endpoints
+  // Rate limit management endpoints
   @Get('admin/rate-limits')
   @ApiOperation({ summary: 'Get rate limit usage stats (admin only)' })
   async getRateLimitStats(@Headers('authorization') authHeader: string) {

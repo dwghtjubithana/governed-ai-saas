@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
-import { ActorType, Plan, Prisma, UserRole } from '@prisma/client';
+import { ActorType, Plan, Prisma, Role, UserRole } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -41,27 +41,55 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
-    const user = await this.prisma.user.create({
-      data: {
-        email: dto.email,
-        passwordHash,
-        name: dto.name,
-      },
-      select: { id: true, email: true, name: true, role: true },
+
+    // Use a transaction to create user and their personal organization together
+    const { user, personalOrg } = await this.prisma.$transaction(async (tx) => {
+      // Create the user
+      const newUser = await tx.user.create({
+        data: {
+          email: dto.email,
+          passwordHash,
+          name: dto.name,
+        },
+        select: { id: true, email: true, name: true, role: true },
+      });
+
+      // Create a personal organization for the user
+      // Use a slug based on user ID to ensure uniqueness
+      const orgSlug = `personal-${newUser.id.slice(0, 8)}`;
+      const orgName = dto.name ? `${dto.name}'s Workspace` : 'My Workspace';
+
+      const org = await tx.organization.create({
+        data: {
+          name: orgName,
+          slug: orgSlug,
+          plan: Plan.free,
+          members: {
+            create: {
+              userId: newUser.id,
+              role: Role.owner,
+            },
+          },
+        },
+      });
+
+      return { user: newUser, personalOrg: org };
     });
 
     const accessToken = await this.signToken(user.id, user.email);
     const refreshToken = await this.issueRefreshToken(user.id);
-    const systemOrgId = await this.getSystemOrganizationId();
+
+    // Log the registration event to the user's new personal org
     await this.auditService.logEvent({
-      organizationId: systemOrgId,
+      organizationId: personalOrg.id,
       action: 'auth:register',
       actorId: user.id,
       actorType: ActorType.user,
       resourceType: 'user',
       resourceId: user.id,
-      metadata: { email: user.email },
+      metadata: { email: user.email, personalOrgId: personalOrg.id },
     });
+
     return { user, accessToken, refreshToken };
   }
 

@@ -21,7 +21,6 @@ interface Organization {
   role?: string;
   _count?: {
     members: number;
-    projects: number;
   };
 }
 
@@ -222,12 +221,6 @@ export default function OrganizationsPage() {
                       {org._count.members}
                     </p>
                     <p className="text-xs text-[var(--text-tertiary)]">Members</p>
-                  </div>
-                  <div className="text-center">
-                    <p className="text-lg font-semibold text-[var(--text-primary)]">
-                      {org._count.projects}
-                    </p>
-                    <p className="text-xs text-[var(--text-tertiary)]">Projects</p>
                   </div>
                 </div>
               )}

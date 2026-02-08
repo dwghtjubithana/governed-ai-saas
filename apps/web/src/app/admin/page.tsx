@@ -145,7 +145,7 @@ export default function AdminDashboardPage() {
       ) : stats ? (
         <div className="space-y-8">
           {/* Quick Stats */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2">
             <Card padding="md" className="border-l-4 border-l-[var(--accent-primary)]">
               <p className="text-sm text-[var(--text-secondary)]">Total Users</p>
               <p className="text-3xl font-semibold text-[var(--text-primary)] mt-1">
@@ -167,24 +167,6 @@ export default function AdminDashboardPage() {
                   </Badge>
                 ))}
               </div>
-            </Card>
-            <Card padding="md" className="border-l-4 border-l-[var(--accent-success)]">
-              <p className="text-sm text-[var(--text-secondary)]">Projects</p>
-              <p className="text-3xl font-semibold text-[var(--text-primary)] mt-1">
-                {stats.projects.total}
-              </p>
-              <p className="text-xs text-[var(--text-tertiary)] mt-2">
-                {stats.projects.active} active
-              </p>
-            </Card>
-            <Card padding="md" className="border-l-4 border-l-[var(--accent-tertiary)]">
-              <p className="text-sm text-[var(--text-secondary)]">Workflows</p>
-              <p className="text-3xl font-semibold text-[var(--text-primary)] mt-1">
-                {stats.workflows.total}
-              </p>
-              <p className="text-xs text-[var(--text-tertiary)] mt-2">
-                Avg {Math.round(stats.workflows.avgTokensUsed).toLocaleString()} tokens
-              </p>
             </Card>
           </div>
 
@@ -245,40 +227,15 @@ export default function AdminDashboardPage() {
               <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">System Health</h2>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <Card padding="md">
-                  <p className="text-sm text-[var(--text-secondary)]">Active Workflows</p>
+                  <p className="text-sm text-[var(--text-secondary)]">Active Strategies</p>
                   <p className="text-2xl font-semibold text-[var(--text-primary)] mt-1">
-                    {health.metrics.activeWorkflows}
+                    {health.metrics.activeStrategies}
                   </p>
                 </Card>
                 <Card padding="md">
-                  <p className="text-sm text-[var(--text-secondary)]">Queued Turns</p>
+                  <p className="text-sm text-[var(--text-secondary)]">Active Deployments</p>
                   <p className="text-2xl font-semibold text-[var(--text-primary)] mt-1">
-                    {health.metrics.queuedTurns}
-                  </p>
-                </Card>
-                <Card padding="md">
-                  <p className="text-sm text-[var(--text-secondary)]">Executing Turns</p>
-                  <p className="text-2xl font-semibold text-[var(--text-primary)] mt-1">
-                    {health.metrics.executingTurns}
-                  </p>
-                </Card>
-                <Card
-                  padding="md"
-                  className={
-                    health.metrics.failedTurnsLastHour > 5
-                      ? "border border-[var(--accent-error)]/30"
-                      : ""
-                  }
-                >
-                  <p className="text-sm text-[var(--text-secondary)]">Failed Turns (1h)</p>
-                  <p
-                    className={`text-2xl font-semibold mt-1 ${
-                      health.metrics.failedTurnsLastHour > 5
-                        ? "text-[var(--accent-error)]"
-                        : "text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {health.metrics.failedTurnsLastHour}
+                    {health.metrics.activeDeployments}
                   </p>
                 </Card>
                 <Card padding="md">
@@ -301,21 +258,6 @@ export default function AdminDashboardPage() {
           <div>
             <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">Quick Actions</h2>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <Link href="/new">
-                <Card padding="md" hover className="group cursor-pointer border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-[var(--accent-primary)]/20 flex items-center justify-center group-hover:bg-[var(--accent-primary)]/30 transition-colors">
-                      <svg className="w-5 h-5 text-[var(--accent-primary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                      </svg>
-                    </div>
-                    <div>
-                      <p className="font-medium text-[var(--accent-primary)]">Create Project</p>
-                      <p className="text-xs text-[var(--text-tertiary)]">Test user flow end-to-end</p>
-                    </div>
-                  </div>
-                </Card>
-              </Link>
               <Link href="/admin/users">
                 <Card padding="md" hover className="group cursor-pointer">
                   <div className="flex items-center gap-3">
@@ -372,36 +314,6 @@ export default function AdminDashboardPage() {
                     <div>
                       <p className="font-medium text-[var(--text-primary)]">Organizations</p>
                       <p className="text-xs text-[var(--text-tertiary)]">Manage organizations</p>
-                    </div>
-                  </div>
-                </Card>
-              </Link>
-              <Link href="/admin/projects">
-                <Card padding="md" hover className="group cursor-pointer">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-[var(--accent-success)]/10 flex items-center justify-center group-hover:bg-[var(--accent-success)]/20 transition-colors">
-                      <svg className="w-5 h-5 text-[var(--accent-success)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <p className="font-medium text-[var(--text-primary)]">Projects</p>
-                      <p className="text-xs text-[var(--text-tertiary)]">View all projects</p>
-                    </div>
-                  </div>
-                </Card>
-              </Link>
-              <Link href="/admin/workflows">
-                <Card padding="md" hover className="group cursor-pointer">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-[var(--accent-tertiary)]/10 flex items-center justify-center group-hover:bg-[var(--accent-tertiary)]/20 transition-colors">
-                      <svg className="w-5 h-5 text-[var(--accent-tertiary)]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                    </div>
-                    <div>
-                      <p className="font-medium text-[var(--text-primary)]">Workflows</p>
-                      <p className="text-xs text-[var(--text-tertiary)]">Monitor active workflows</p>
                     </div>
                   </div>
                 </Card>
@@ -547,9 +459,8 @@ export default function AdminDashboardPage() {
           </div>
 
           {/* User Distribution */}
-          <div className="grid gap-6 lg:grid-cols-2">
-            <div>
-              <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">Users by Role</h2>
+          <div>
+            <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">Users by Role</h2>
               <Card padding="md">
                 <div className="space-y-3">
                   {Object.entries(stats.users.byRole).map(([role, count]) => (
@@ -572,22 +483,6 @@ export default function AdminDashboardPage() {
                   ))}
                 </div>
               </Card>
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold text-[var(--text-primary)] mb-4">Workflow Phases</h2>
-              <Card padding="md">
-                <div className="space-y-3">
-                  {Object.entries(stats.workflows.byPhase).map(([phase, count]) => (
-                    <div key={phase} className="flex items-center justify-between">
-                      <span className="text-[var(--text-secondary)] capitalize">
-                        {phase.replace("_", " ")}
-                      </span>
-                      <span className="text-[var(--text-primary)] font-medium">{count}</span>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            </div>
           </div>
         </div>
       ) : null}

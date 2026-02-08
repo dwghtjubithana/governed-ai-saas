@@ -41,7 +41,7 @@ export default function LoginPage() {
           <Link href="/" className="inline-flex items-center gap-3">
             <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[var(--accent-primary)] to-[var(--accent-secondary)] flex items-center justify-center glow-pulse">
               <svg className="w-7 h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
               </svg>
             </div>
             <span className="text-2xl font-semibold text-gradient">Governed AI</span>
@@ -56,8 +56,8 @@ export default function LoginPage() {
             </h1>
             <p className="mt-2 text-sm text-[var(--text-secondary)]">
               {mode === "login"
-                ? "Sign in to access your autonomous AI teams"
-                : "Start building with governed AI workflows"}
+                ? "Sign in to your strategy platform"
+                : "Create your strategy execution account"}
             </p>
           </div>
 

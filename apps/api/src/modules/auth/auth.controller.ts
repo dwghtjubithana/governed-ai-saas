@@ -15,22 +15,26 @@ import { LogoutDto } from './dto/logout.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { RegisterDto } from './dto/register.dto';
 
+// Skip throttling in development/test for E2E testing
+const isProduction = process.env.NODE_ENV === 'production';
+
 @ApiTags('auth')
 @Controller('api/v1/auth')
+@SkipThrottle({ default: !isProduction }) // Skip throttling in non-production
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  // Strict rate limit: 5 registrations per minute per IP
+  // Strict rate limit: 5 registrations per minute per IP (production only)
   @Post('register')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Throttle({ default: { limit: isProduction ? 5 : 100, ttl: 60000 } })
   @ApiOperation({ summary: 'Register a new user' })
   async register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
 
-  // Strict rate limit: 10 login attempts per minute per IP
+  // Strict rate limit: 10 login attempts per minute per IP (production only)
   @Post('login')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: isProduction ? 10 : 100, ttl: 60000 } })
   @ApiOperation({ summary: 'Login with email and password' })
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto) {

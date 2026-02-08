@@ -1,0 +1,17 @@
+{
+  "batchId": "sports-batch-${DATE}",
+  "sports": ["soccer", "basketball"],
+  "leagues": ["default"],
+  "markets": ["h2h"],
+  "startDate": null,
+  "endDate": null,
+  "baseConfig": {
+    "stakingMethod": "flat",
+    "baseStake": 10,
+    "initialBankroll": 1000,
+    "minEdge": 0.03,
+    "minConfidence": 0.2,
+    "maxOddsAgeMinutes": 60
+  },
+  "models": ["elo", "poisson", "composite"]
+}

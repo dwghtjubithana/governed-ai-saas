@@ -29,22 +29,6 @@ enum UserRole {
   super_admin
 }
 
-enum ProjectStatus {
-  active
-  paused
-  completed
-  archived
-}
-
-enum TurnStatus {
-  queued
-  executing
-  completed
-  failed
-  rolled_back
-  timeout
-}
-
 enum ActorType {
   user
   system
@@ -58,119 +42,45 @@ enum UsageType {
   artifact
 }
 
-enum ApprovalType {
-  phase_transition
-  convergence
-  rollback
-  execution
-}
-
-enum ApprovalStatus {
-  pending
-  approved
-  rejected
-  changes_requested
-  expired
-}
-
-enum ProposalStatus {
-  draft
-  pending_review
-  accepted
-  rejected
-}
-
-enum ArtifactStorageType {
-  db
-  s3
-}
-
-enum GroundingStatus {
-  pass
-  fail
-}
-
-// Phase 2: Autonomous Orchestration Enums
-// Expanded project types to support diverse use cases
-enum ProjectType {
-  // Technology
-  software_development  // Apps, websites, APIs, tools, automation
-  data_engineering      // Data pipelines, ETL, analytics infrastructure
-
-  // Business & Finance
-  business_strategy     // Business plans, market analysis, go-to-market
-  finance_analysis      // Financial modeling, investment analysis, forecasting
-  trading_analysis      // Market analysis, trading strategies, risk assessment
-
-  // Professional Services
-  legal                 // Contracts, compliance, audits, regulations
-  consulting            // Advisory, recommendations, assessments
-  operations            // Process improvement, SOPs, administration
-
-  // Knowledge Work
-  research              // Academic research, investigation, reports
-  education             // Courses, training materials, curricula
-
-  // Creative
-  creative              // Writing, content, design, marketing
-  marketing             // Campaigns, branding, go-to-market content
-
-  // Catch-all
-  hybrid                // Projects spanning multiple categories
-}
-
-enum WorkflowPhase {
-  classification
-  research
-  brainstorm
-  planning
-  execution
-  delivery
-  complete
-  failed
-  paused
-  quality_blocked         // Workflow blocked due to quality gate failure - requires fixes before proceeding
-  waiting_clarification   // Workflow paused waiting for user clarification on ambiguous requirements
-}
-
-enum WorkflowStatus {
+enum StrategyDeploymentStatus {
   running
   paused
-  queued
-  failed
-  complete
-  quality_blocked
-  waiting_clarification
-}
-
-enum DebateStatus {
-  active
-  consensus_reached
-  tiebreaker_used
+  stopped
   failed
 }
 
-// Phase 7.7: Hierarchical Task Decomposition
-enum TaskStatus {
-  pending
-  blocked
-  in_progress
-  completed
-  failed
-  retry_queued
+enum StrategyDeploymentMode {
+  paper
+  live
 }
 
-enum TaskType {
-  feature       // High-level feature (can have subtasks)
-  component     // Component/module level
-  file          // Single file generation
-  validation    // Test/validation task
-  integration   // Integration/glue code
-  documentation // Documentation generation
+enum PaperPositionStatus {
+  open
+  closed
+}
+
+enum PaperPositionSide {
+  buy
+  sell
+}
+
+enum LivePositionStatus {
+  open
+  closed
+}
+
+enum LivePositionSide {
+  buy
+  sell
+}
+
+enum ConnectorType {
+  metaapi
+  rest_bridge
 }
 
 // ============================================================================
-// Phase 7: Learning & Adaptation Enums
+// Learning & Adaptation Enums
 // ============================================================================
 
 enum ExplanationDetail {
@@ -227,7 +137,7 @@ enum FeatureFlagStatus {
 }
 
 // ============================================================================
-// System Settings (for maintenance mode, feature flags, etc.)
+// System Settings
 // ============================================================================
 
 model SystemSettings {
@@ -245,14 +155,14 @@ model SystemSettings {
   // LLM Provider Configuration
   anthropicEnabled      Boolean  @default(true)
   openaiEnabled         Boolean  @default(true)
-  geminiEnabled         Boolean  @default(false)
+  geminiEnabled         Boolean  @default(true)
   anthropicApiKey       String?
   openaiApiKey          String?
   geminiApiKey          String?
-  loadBalancingEnabled  Boolean  @default(false)
-  lbWeightAnthropic     Int      @default(34)
-  lbWeightOpenai        Int      @default(33)
-  lbWeightGemini        Int      @default(33)
+  loadBalancingEnabled  Boolean  @default(true)
+  lbWeightAnthropic     Int      @default(50)
+  lbWeightOpenai        Int      @default(40)
+  lbWeightGemini        Int      @default(10)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -264,12 +174,12 @@ model FeatureFlag {
   name        String
   description String?
   status      FeatureFlagStatus @default(disabled)
-  percentage  Int?              // For percentage rollouts (0-100)
+  percentage  Int?
 
   // Targeting
-  enabledForPlans   Plan[]      // Enable for specific plans
-  enabledForOrgs    String[]    // Enable for specific org IDs
-  enabledForUsers   String[]    // Enable for specific user IDs
+  enabledForPlans   Plan[]
+  enabledForOrgs    String[]
+  enabledForUsers   String[]
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -277,10 +187,10 @@ model FeatureFlag {
 
 model ImpersonationSession {
   id             String   @id @default(uuid())
-  adminId        String   // The admin doing the impersonation
-  targetUserId   String   // The user being impersonated
-  targetOrgId    String?  // The organization context
-  reason         String   // Why the impersonation is happening
+  adminId        String
+  targetUserId   String
+  targetOrgId    String?
+  reason         String
 
   startedAt      DateTime @default(now())
   endedAt        DateTime?
@@ -301,17 +211,20 @@ model Organization {
 
   // Suspension details
   suspendedAt    DateTime?
-  suspendedBy    String?        // Admin user ID who suspended
+  suspendedBy    String?
   suspensionReason String?
 
   createdAt DateTime             @default(now())
   updatedAt DateTime             @updatedAt
 
   members     OrganizationMember[]
-  projects    Project[]
   auditEvents AuditEvent[]
   usage       UsageRecord[]
   learnings   Learning[]
+  tradingBrokerProfiles TradingBrokerProfile[]
+  sportsBookmakerProfiles SportsBookmakerProfile[]
+  strategies Strategy[]
+  strategyPortfolios StrategyPortfolio[]
 }
 
 model User {
@@ -324,18 +237,97 @@ model User {
   updatedAt    DateTime             @updatedAt
 
   memberships OrganizationMember[]
-  createdProjects Project[]         @relation("ProjectCreator")
-  createdTurns    Turn[]            @relation("TurnCreator")
   auditEvents     AuditEvent[]      @relation("AuditActor")
   refreshTokens  RefreshToken[]
-  approvalsRequested Approval[]     @relation("ApprovalRequester")
-  approvalsApproved Approval[]      @relation("ApprovalApprover")
-  proposalsCreated  Proposal[]      @relation("ProposalCreator")
-  proposalsReviewed Proposal[]      @relation("ProposalReviewer")
   preferences    UserPreferences?
   feedback       Feedback[]
   impersonationsAsAdmin  ImpersonationSession[] @relation("ImpersonationAdmin")
   impersonationsAsTarget ImpersonationSession[] @relation("ImpersonationTarget")
+  createdTradingBrokerProfiles TradingBrokerProfile[] @relation("TradingBrokerProfileCreator")
+  createdSportsBookmakerProfiles SportsBookmakerProfile[] @relation("SportsBookmakerProfileCreator")
+  createdTradingBrokerProfileVersions TradingBrokerProfileVersion[] @relation("TradingBrokerProfileVersionCreator")
+  createdSportsBookmakerProfileVersions SportsBookmakerProfileVersion[] @relation("SportsBookmakerProfileVersionCreator")
+  createdStrategies Strategy[] @relation("StrategyCreator")
+  createdStrategyVersions StrategyVersion[] @relation("StrategyVersionCreator")
+  createdStrategyPortfolios StrategyPortfolio[] @relation("StrategyPortfolioCreator")
+}
+
+model TradingBrokerProfile {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  description    String?
+  isDefault      Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  profile        Json
+  createdById    String?
+  currentVersion Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("TradingBrokerProfileCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  versions     TradingBrokerProfileVersion[]
+
+  @@index([organizationId])
+  @@index([organizationId, isDefault])
+  @@index([organizationId, isActive])
+}
+
+model SportsBookmakerProfile {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  description    String?
+  isDefault      Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  profile        Json
+  createdById    String?
+  currentVersion Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("SportsBookmakerProfileCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  versions     SportsBookmakerProfileVersion[]
+
+  @@index([organizationId])
+  @@index([organizationId, isDefault])
+  @@index([organizationId, isActive])
+}
+
+model TradingBrokerProfileVersion {
+  id        String   @id @default(uuid())
+  profileId String
+  version   Int
+  snapshot  Json
+  action    String
+  note      String?
+  createdById String?
+  createdAt DateTime @default(now())
+
+  profile   TradingBrokerProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("TradingBrokerProfileVersionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([profileId, version])
+  @@index([profileId])
+}
+
+model SportsBookmakerProfileVersion {
+  id        String   @id @default(uuid())
+  profileId String
+  version   Int
+  snapshot  Json
+  action    String
+  note      String?
+  createdById String?
+  createdAt DateTime @default(now())
+
+  profile   SportsBookmakerProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("SportsBookmakerProfileVersionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([profileId, version])
+  @@index([profileId])
 }
 
 model OrganizationMember {
@@ -352,176 +344,197 @@ model OrganizationMember {
   @@unique([organizationId, userId])
 }
 
-model Project {
-  id               String        @id @default(uuid())
-  organizationId   String
-  name             String
-  description      String?
-  intent           String
-  currentPhase     Int           @default(0)
-  currentTurnNumber Int          @default(0)
-  status           ProjectStatus @default(active)
-  createdById      String
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+// ============================================================================
+// Strategy & Trading Models
+// ============================================================================
 
-  organization Organization @relation(fields: [organizationId], references: [id])
-  createdBy    User         @relation("ProjectCreator", fields: [createdById], references: [id])
-  turns        Turn[]
-  auditEvents  AuditEvent[]
-  usage        UsageRecord[]
-  approvals    Approval[]
-  proposals    Proposal[]
-  artifacts    Artifact[]
-  attachments  ProjectAttachment[]
-  groundingValidations GroundingValidation[]
-  workflow     Workflow?
+model Strategy {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  description    String?
+  lane           String
+  currentVersion Int      @default(1)
+  promotionPolicy Json    @default("{}")
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("StrategyCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  versions     StrategyVersion[]
+
+  @@index([organizationId])
+  @@index([organizationId, lane])
 }
 
-model ProjectAttachment {
-  id          String   @id @default(uuid())
-  projectId   String
-  filename    String
-  mimeType    String
-  sizeBytes   Int
-  storageKey  String
-  description String?  @db.Text
-  createdAt   DateTime @default(now())
+model StrategyVersion {
+  id           String   @id @default(uuid())
+  strategyId   String
+  version      Int
+  label        String?
+  summary      String?  @db.Text
+  config       Json     @default("{}")
+  metrics      Json     @default("{}")
+  isPromoted   Boolean  @default(false)
+  promotedAt   DateTime?
+  createdById  String?
+  createdAt    DateTime @default(now())
 
-  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  strategy   Strategy @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+  createdBy  User?     @relation("StrategyVersionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  backtests  BacktestRun[]
+  simulations SimulationRun[]
+  sportsBacktests SportsBacktestRun[]
+  portfolioItems StrategyPortfolioItem[]
+  deployments StrategyDeployment[]
 
-  @@index([projectId])
+  @@unique([strategyId, version])
+  @@index([strategyId])
+  @@index([strategyId, isPromoted])
 }
 
-model Turn {
-  id          String     @id @default(uuid())
-  projectId   String
-  turnNumber  Int
-  phase       Int
-  objective   String
-  agentName   String
-  status      TurnStatus @default(queued)
-  manifest    Json?
-  startedAt   DateTime?
-  completedAt DateTime?
-  durationMs  Int?
-  createdById String
-  createdAt   DateTime   @default(now())
+model BacktestRun {
+  id               String   @id @default(uuid())
+  strategyVersionId String
+  status           String
+  summary          String?  @db.Text
+  metrics          Json     @default("{}")
+  trades           Json     @default("[]")
+  config           Json     @default("{}")
+  progress         Int      @default(0)
+  error            String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime @default(now())
 
-  project           Project @relation(fields: [projectId], references: [id])
-  createdBy         User    @relation("TurnCreator", fields: [createdById], references: [id])
-  usage             UsageRecord[]
-  routingDecision   RoutingDecision?
-  artifactVersions  ArtifactVersion[]
-  groundingValidations GroundingValidation[]
-  agentMessages     AgentMessage[]
+  strategyVersion StrategyVersion @relation(fields: [strategyVersionId], references: [id], onDelete: Cascade)
 
-  @@index([projectId])
-}
-
-model Approval {
-  id            String         @id @default(uuid())
-  projectId     String
-  type          ApprovalType
-  status        ApprovalStatus @default(pending)
-  requestedById String
-  approverId    String?
-  reason        String?
-  signature     String?
-  metadata      Json?
-  createdAt     DateTime       @default(now())
-  decidedAt     DateTime?
-
-  project     Project @relation(fields: [projectId], references: [id])
-  requestedBy User    @relation("ApprovalRequester", fields: [requestedById], references: [id])
-  approver    User?   @relation("ApprovalApprover", fields: [approverId], references: [id])
-
-  @@index([projectId])
+  @@index([strategyVersionId])
   @@index([status])
 }
 
-model Proposal {
-  id           String         @id @default(uuid())
-  projectId    String
-  title        String
-  summary      String?
-  content      Json?
-  status       ProposalStatus @default(draft)
-  createdById  String
-  reviewedById String?
-  createdAt    DateTime       @default(now())
-  reviewedAt   DateTime?
+model SimulationRun {
+  id               String   @id @default(uuid())
+  strategyVersionId String
+  status           String
+  summary          String?  @db.Text
+  metrics          Json     @default("{}")
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime @default(now())
 
-  project    Project @relation(fields: [projectId], references: [id])
-  createdBy  User    @relation("ProposalCreator", fields: [createdById], references: [id])
-  reviewedBy User?   @relation("ProposalReviewer", fields: [reviewedById], references: [id])
+  strategyVersion StrategyVersion @relation(fields: [strategyVersionId], references: [id], onDelete: Cascade)
 
-  @@index([projectId])
+  @@index([strategyVersionId])
   @@index([status])
 }
 
-model Artifact {
-  id          String              @id @default(uuid())
-  projectId   String
-  path        String
-  storageType ArtifactStorageType @default(db)
-  createdAt   DateTime            @default(now())
+model SportsBacktestRun {
+  id               String   @id @default(uuid())
+  strategyVersionId String
+  status           String
+  summary          String?  @db.Text
+  metrics          Json     @default("{}")
+  config           Json     @default("{}")
+  progress         Int      @default(0)
+  error            String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime @default(now())
 
-  project  Project          @relation(fields: [projectId], references: [id])
-  versions ArtifactVersion[]
+  strategyVersion StrategyVersion @relation(fields: [strategyVersionId], references: [id], onDelete: Cascade)
 
-  @@unique([projectId, path])
-  @@index([projectId])
+  @@index([strategyVersionId])
+  @@index([status])
 }
 
-model ArtifactVersion {
-  id         String   @id @default(uuid())
-  artifactId String
-  turnId     String?
-  checksum   String
-  sizeBytes  Int
-  version    Int
-  content    Bytes?   // Content stored in DB when not using S3
-  createdAt  DateTime @default(now())
+model MarketDataCache {
+  id        String   @id @default(uuid())
+  pair      String
+  timeframe String
+  date      DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float    @default(0)
+  fetchedAt DateTime @default(now())
 
-  artifact Artifact @relation(fields: [artifactId], references: [id])
-  turn     Turn?    @relation(fields: [turnId], references: [id])
-
-  @@unique([artifactId, version])
-  @@index([turnId])
+  @@unique([pair, timeframe, date])
+  @@index([pair, timeframe])
 }
 
-model GroundingValidation {
-  id        String          @id @default(uuid())
-  projectId String
-  turnId    String
-  status    GroundingStatus
-  report    Json
-  createdAt DateTime        @default(now())
+model StrategyPortfolio {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  description    String?
+  lane           String
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
-  project Project @relation(fields: [projectId], references: [id])
-  turn    Turn    @relation(fields: [turnId], references: [id])
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("StrategyPortfolioCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items        StrategyPortfolioItem[]
+  deployments  StrategyDeployment[]
 
-  @@index([projectId])
-  @@index([turnId])
+  @@index([organizationId])
+  @@index([organizationId, lane])
 }
 
-model RoutingDecision {
-  id         String   @id @default(uuid())
-  turnId     String   @unique
-  agent      String
-  confidence Float?
-  rationale  String?
-  metadata   Json?
-  createdAt  DateTime @default(now())
+model StrategyPortfolioItem {
+  id               String   @id @default(uuid())
+  portfolioId      String
+  strategyVersionId String
+  weight           Float    @default(1)
+  rules            Json     @default("{}")
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  turn Turn @relation(fields: [turnId], references: [id])
+  portfolio       StrategyPortfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  strategyVersion StrategyVersion @relation(fields: [strategyVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, strategyVersionId])
+  @@index([portfolioId])
 }
+
+model StrategyDeployment {
+  id             String                   @id @default(uuid())
+  portfolioId    String?
+  strategyVersionId String?
+  status         StrategyDeploymentStatus @default(running)
+  mode           StrategyDeploymentMode   @default(paper)
+  config         Json                     @default("{}")
+  state          Json                     @default("{}")
+  startedAt      DateTime                 @default(now())
+  stoppedAt      DateTime?
+  lastHeartbeat  DateTime?
+  createdAt      DateTime                 @default(now())
+
+  portfolio       StrategyPortfolio? @relation(fields: [portfolioId], references: [id], onDelete: SetNull)
+  strategyVersion StrategyVersion?   @relation(fields: [strategyVersionId], references: [id], onDelete: SetNull)
+  paperAccount    PaperAccount?
+  paperPositions  PaperPosition[]
+  liveAccount     LiveAccount?
+  livePositions   LivePosition[]
+  bettingAccount  BettingAccount?
+  bets            Bet[]
+
+  @@index([portfolioId])
+  @@index([strategyVersionId])
+  @@index([status])
+}
+
+// ============================================================================
+// Audit & Usage
+// ============================================================================
 
 model AuditEvent {
   id            String    @id @default(uuid())
   organizationId String
-  projectId     String?
   action        String
   actorId       String?
   actorType     ActorType
@@ -531,18 +544,14 @@ model AuditEvent {
   timestamp     DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id])
-  project      Project?     @relation(fields: [projectId], references: [id])
   actor        User?        @relation("AuditActor", fields: [actorId], references: [id])
 
   @@index([organizationId])
-  @@index([projectId])
 }
 
 model UsageRecord {
   id             String    @id @default(uuid())
   organizationId String
-  projectId      String?
-  turnId         String?
   type           UsageType
   quantity       Int
   provider       String?
@@ -551,12 +560,8 @@ model UsageRecord {
   timestamp      DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id])
-  project      Project?     @relation(fields: [projectId], references: [id])
-  turn         Turn?        @relation(fields: [turnId], references: [id])
 
   @@index([organizationId])
-  @@index([projectId])
-  @@index([turnId])
   @@index([provider])
 }
 
@@ -574,104 +579,7 @@ model RefreshToken {
 }
 
 // ============================================================================
-// Phase 2: Autonomous Orchestration Models
-// ============================================================================
-
-model Workflow {
-  id                  String        @id @default(uuid())
-  projectId           String        @unique
-  type                ProjectType
-  currentPhase        WorkflowPhase @default(classification)
-  status              WorkflowStatus @default(running)
-  teamConfig          Json          // Team composition and settings
-  phaseHistory        Json[]        // Array of completed phase summaries
-  tokenBudget         Int           @default(100000) // Max tokens for entire workflow
-  tokensUsed          Int           @default(0)
-  errorCount          Int           @default(0)
-  maxRetries          Int           @default(3)
-  budgetAcknowledged  Boolean       @default(false) // User acknowledged budget exceeded
-  qualityMode         Boolean       @default(false) // Use more agents/rounds for better results
-  pendingClarification Json?        // Stores pending clarification question when workflow is waiting
-  startedAt           DateTime      @default(now())
-  completedAt         DateTime?
-  failedAt            DateTime?
-  failureReason       String?
-  reflection          Json?         // Workflow reflection summary (Phase 7)
-
-  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  checkpoints Checkpoint[]
-  debates     Debate[]
-  feedback    Feedback[]
-  learnings   Learning[]
-  tasks       WorkflowTask[] // Phase 7.7: Hierarchical task decomposition
-
-  @@index([currentPhase])
-  @@index([status])
-  @@index([type])
-}
-
-model Checkpoint {
-  id           String        @id @default(uuid())
-  workflowId   String
-  phase        WorkflowPhase
-  summary      Json          // Compressed summary for context window
-  fullState    Json          // Complete state stored in DB
-  resumePrompt String        @db.Text // Prompt to resume from this point
-  artifactIds  String[]      // References to artifacts created in this phase
-  tokensUsed   Int           @default(0)
-  createdAt    DateTime      @default(now())
-
-  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
-
-  @@index([workflowId])
-  @@index([phase])
-}
-
-model Debate {
-  id          String       @id @default(uuid())
-  workflowId  String
-  topic       String
-  phase       WorkflowPhase
-  status      DebateStatus @default(active)
-  maxRounds   Int          @default(5)
-  currentRound Int         @default(0)
-  participants Json        // Array of agent names participating
-  outcome     Json?        // Final decision and rationale
-  createdAt   DateTime     @default(now())
-  completedAt DateTime?
-
-  workflow Workflow       @relation(fields: [workflowId], references: [id], onDelete: Cascade)
-  messages AgentMessage[]
-
-  @@index([workflowId])
-  @@index([status])
-}
-
-model AgentMessage {
-  id          String    @id @default(uuid())
-  debateId    String?
-  turnId      String?
-  agentName   String    // e.g., "Visionary", "Realist", "Architect"
-  agentRole   String    // e.g., "brainstorm", "development", "research"
-  content     String    @db.Text
-  replyToId   String?   // ID of message this is replying to
-  position    String?   // For debates: "for", "against", "neutral", "compromise"
-  confidence  Float?    // Agent's confidence in their statement (0-1)
-  tokensUsed  Int       @default(0)
-  createdAt   DateTime  @default(now())
-
-  debate  Debate?        @relation(fields: [debateId], references: [id], onDelete: Cascade)
-  turn    Turn?          @relation(fields: [turnId], references: [id], onDelete: Cascade)
-  replyTo AgentMessage?  @relation("MessageReplies", fields: [replyToId], references: [id])
-  replies AgentMessage[] @relation("MessageReplies")
-
-  @@index([debateId])
-  @@index([turnId])
-  @@index([agentName])
-}
-
-// ============================================================================
-// Phase 7: Learning & Adaptation Models
+// Learning & Adaptation Models
 // ============================================================================
 
 model UserPreferences {
@@ -680,7 +588,7 @@ model UserPreferences {
   explanationDetail   ExplanationDetail  @default(detailed)
   preferredLanguages  String[]
   preferredFrameworks String[]
-  qualityVsSpeed      Float              @default(0.7) // 0 = speed, 1 = quality
+  qualityVsSpeed      Float              @default(0.7)
   documentationLevel  DocumentationLevel @default(standard)
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
@@ -691,7 +599,6 @@ model UserPreferences {
 model Feedback {
   id         String           @id @default(uuid())
   userId     String
-  workflowId String
   rating     Int              // 1-5
   category   FeedbackCategory
   comment    String?          @db.Text
@@ -699,19 +606,16 @@ model Feedback {
   createdAt  DateTime         @default(now())
 
   user     User     @relation(fields: [userId], references: [id])
-  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
 
-  @@index([workflowId])
   @@index([userId])
 }
 
 model Learning {
   id             String           @id @default(uuid())
   organizationId String
-  workflowId     String?
   category       LearningCategory
   content        String           @db.Text
-  embedding      String?                       @db.Text // TODO: Change to Unsupported("vector(1536)")? when pgvector is installed
+  embedding      String?          @db.Text
   sourceType     LearningSource
   confidence     Float            @default(0.5)
   usageCount     Int              @default(0)
@@ -719,10 +623,8 @@ model Learning {
   createdAt      DateTime         @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id])
-  workflow     Workflow?    @relation(fields: [workflowId], references: [id], onDelete: SetNull)
 
   @@index([organizationId])
-  @@index([workflowId])
   @@index([category])
 }
 
@@ -741,52 +643,346 @@ model AgentConfidence {
 }
 
 // ============================================================================
-// Phase 7.7: Hierarchical Task Decomposition
+// Paper Trading Simulator Models
 // ============================================================================
 
-model WorkflowTask {
-  id              String     @id @default(uuid())
-  workflowId      String
-  parentTaskId    String?    // For hierarchy - null means root task
-  phase           WorkflowPhase
-  title           String
-  description     String     @db.Text
-  type            TaskType
-  status          TaskStatus @default(pending)
-  priority        Int        @default(0)  // Lower = higher priority
-  depth           Int        @default(0)  // Depth in hierarchy (0 = root)
+model PaperAccount {
+  id               String   @id @default(uuid())
+  deploymentId     String   @unique
+  initialBalance   Float    @default(10000)
+  balance          Float    @default(10000)
+  equity           Float    @default(10000)
+  unrealizedPnl    Float    @default(0)
+  realizedPnl      Float    @default(0)
+  totalTrades      Int      @default(0)
+  winningTrades    Int      @default(0)
+  losingTrades     Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  // Dependencies (IDs of tasks this depends on)
-  dependsOn       String[]
+  deployment       StrategyDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  positions        PaperPosition[]
+  equityCurve      PaperEquityPoint[]
 
-  // Estimation
-  estimatedTokens Int        @default(1000)
-  actualTokens    Int?
+  @@index([deploymentId])
+}
 
-  // Execution
-  assignedAgent   String?    // Agent assigned to execute this task
-  output          String?    @db.Text  // Task result/output
-  artifacts       String[]   // File paths or artifact IDs produced
+model PaperPosition {
+  id               String              @id @default(uuid())
+  accountId        String
+  deploymentId     String
+  pair             String
+  side             PaperPositionSide
+  status           PaperPositionStatus @default(open)
+  entryPrice       Float
+  exitPrice        Float?
+  lotSize          Float
+  takeProfitPrice  Float?
+  stopLossPrice    Float?
+  pips             Float?
+  profitLoss       Float?
+  exitReason       String?
+  signalReason     String?
+  openedAt         DateTime            @default(now())
+  closedAt         DateTime?
 
-  // Metadata
-  metadata        Json       @default("{}")
-  errorMessage    String?
-  retryCount      Int        @default(0)
-  maxRetries      Int        @default(3)
+  account          PaperAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  deployment       StrategyDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
 
-  // Timestamps
-  createdAt       DateTime   @default(now())
-  startedAt       DateTime?
-  completedAt     DateTime?
-
-  // Relations
-  workflow        Workflow   @relation(fields: [workflowId], references: [id], onDelete: Cascade)
-  parentTask      WorkflowTask? @relation("TaskHierarchy", fields: [parentTaskId], references: [id])
-  subtasks        WorkflowTask[] @relation("TaskHierarchy")
-
-  @@index([workflowId])
-  @@index([parentTaskId])
+  @@index([accountId])
+  @@index([deploymentId])
   @@index([status])
-  @@index([phase])
-  @@index([type])
+  @@index([deploymentId, status])
+}
+
+model PaperEquityPoint {
+  id               String   @id @default(uuid())
+  accountId        String
+  balance          Float
+  equity           Float
+  unrealizedPnl    Float
+  timestamp        DateTime @default(now())
+
+  account          PaperAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([accountId, timestamp])
+}
+
+// ============================================================================
+// Live Trading Models
+// ============================================================================
+
+model LiveAccount {
+  id               String        @id @default(uuid())
+  deploymentId     String        @unique
+  connectorType    ConnectorType
+  brokerAccountId  String?
+  initialBalance   Float
+  balance          Float
+  equity           Float
+  margin           Float         @default(0)
+  freeMargin       Float         @default(0)
+  marginLevel      Float?
+  unrealizedPnl    Float         @default(0)
+  realizedPnl      Float         @default(0)
+  dailyPnl         Float         @default(0)
+  dailyPnlResetAt  DateTime      @default(now())
+  peakEquity       Float
+  totalTrades      Int           @default(0)
+  winningTrades    Int           @default(0)
+  losingTrades     Int           @default(0)
+  lastSyncAt       DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  deployment       StrategyDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  positions        LivePosition[]
+  equityCurve      LiveEquityPoint[]
+
+  @@index([deploymentId])
+}
+
+model LivePosition {
+  id               String             @id @default(uuid())
+  accountId        String
+  deploymentId     String
+  brokerTicket     String?
+  pair             String
+  side             LivePositionSide
+  status           LivePositionStatus @default(open)
+  entryPrice       Float
+  exitPrice        Float?
+  currentPrice     Float?
+  lotSize          Float
+  takeProfitPrice  Float?
+  stopLossPrice    Float?
+  pips             Float?
+  profitLoss       Float?
+  commission       Float?
+  swap             Float?
+  exitReason       String?
+  signalReason     String?
+  openedAt         DateTime           @default(now())
+  closedAt         DateTime?
+
+  account          LiveAccount        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  deployment       StrategyDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([deploymentId])
+  @@index([status])
+  @@index([deploymentId, status])
+}
+
+model LiveEquityPoint {
+  id            String   @id @default(uuid())
+  accountId     String
+  balance       Float
+  equity        Float
+  margin        Float
+  unrealizedPnl Float
+  dailyPnl      Float
+  drawdownPct   Float
+  timestamp     DateTime @default(now())
+
+  account       LiveAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([accountId, timestamp])
+}
+
+// ============================================================================
+// Sports Betting Models
+// ============================================================================
+
+enum BetStatus {
+  pending
+  active
+  won
+  lost
+  void
+  cashout
+}
+
+enum BookmakerConnectorType {
+  betfair_exchange
+  rest_bridge
+}
+
+model BettingAccount {
+  id                 String                  @id @default(uuid())
+  deploymentId       String                  @unique
+  connectorType      BookmakerConnectorType?
+  bookmakerAccountId String?
+  initialBankroll    Float
+  bankroll           Float
+  exposure           Float         @default(0)
+  unrealizedPnl      Float         @default(0)
+  realizedPnl        Float         @default(0)
+  dailyPnl           Float         @default(0)
+  dailyPnlResetAt    DateTime      @default(now())
+  peakBankroll       Float
+  totalBets          Int           @default(0)
+  winningBets        Int           @default(0)
+  losingBets         Int           @default(0)
+  voidBets           Int           @default(0)
+  lastSyncAt         DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  deployment    StrategyDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  bets          Bet[]
+  bankrollCurve BankrollPoint[]
+
+  @@index([deploymentId])
+}
+
+model Bet {
+  id               String     @id @default(uuid())
+  accountId        String
+  deploymentId     String
+  bookmakerBetId   String?
+  eventId          String
+  eventName        String
+  market           String
+  selection        String
+  odds             Float
+  oddsFormat       String     @default("decimal")
+  stake            Float
+  potentialPayout  Float
+  status           BetStatus  @default(pending)
+  settlementAmount Float?
+  profitLoss       Float?
+  eventStartTime   DateTime?
+  settleByTime     DateTime?
+  placedAt         DateTime   @default(now())
+  settledAt        DateTime?
+  signalReason     String?
+  exitReason       String?
+
+  account    BettingAccount     @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  deployment StrategyDeployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([deploymentId])
+  @@index([status])
+  @@index([deploymentId, status])
+}
+
+model BankrollPoint {
+  id            String   @id @default(uuid())
+  accountId     String
+  bankroll      Float
+  exposure      Float
+  unrealizedPnl Float
+  dailyPnl      Float
+  drawdownPct   Float
+  timestamp     DateTime @default(now())
+
+  account BettingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([accountId, timestamp])
+}
+
+// ============================================================================
+// Sports Data Intelligence Models
+// ============================================================================
+
+model SportsEvent {
+  id             String    @id @default(uuid())
+  externalId     String
+  sport          String
+  league         String
+  homeTeam       String
+  awayTeam       String
+  commenceTime   DateTime
+  completed      Boolean   @default(false)
+  homeScore      Int?
+  awayScore      Int?
+  result         String?
+  fetchedAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  odds OddsSnapshot[]
+
+  @@unique([externalId])
+  @@index([sport, league])
+  @@index([commenceTime])
+  @@index([sport, completed])
+}
+
+model OddsSnapshot {
+  id         String   @id @default(uuid())
+  eventId    String
+  bookmaker  String
+  market     String
+  homeOdds   Float?
+  awayOdds   Float?
+  drawOdds   Float?
+  overOdds   Float?
+  underOdds  Float?
+  line       Float?
+  timestamp  DateTime @default(now())
+
+  event SportsEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+  @@index([eventId, bookmaker])
+  @@index([eventId, timestamp])
+}
+
+model TeamStats {
+  id               String   @id @default(uuid())
+  sport            String
+  league           String
+  teamName         String
+  eloRating        Float    @default(1500)
+  avgGoalsScored   Float    @default(0)
+  avgGoalsConceded Float    @default(0)
+  form             String?
+  homeWinRate      Float    @default(0)
+  awayWinRate      Float    @default(0)
+  matchesPlayed    Int      @default(0)
+  lastUpdated      DateTime @default(now())
+
+  @@unique([sport, league, teamName])
+  @@index([sport, league])
+}
+
+// ============================================================================
+// Alert System
+// ============================================================================
+
+model AlertConfig {
+  id           String  @id @default(uuid())
+  userId       String
+  deploymentId String?
+  strategyId   String?
+  alertType    String
+  threshold    Float?
+  channel      String
+  enabled      Boolean @default(true)
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@index([deploymentId])
+}
+
+model AlertEvent {
+  id            String   @id @default(uuid())
+  alertConfigId String?
+  userId        String
+  deploymentId  String?
+  alertType     String
+  severity      String
+  title         String
+  message       String
+  data          Json?
+  read          Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  @@index([userId, read])
+  @@index([deploymentId])
 }

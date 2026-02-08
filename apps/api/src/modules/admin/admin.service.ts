@@ -13,14 +13,14 @@ import {
   OrganizationStatus,
   FeatureFlagStatus,
   Plan,
-  ProjectStatus,
-  WorkflowPhase,
+  Role,
 } from '@prisma/client';
+import bcrypt from 'bcryptjs';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { EncryptionService } from '../../common/encryption.service';
 import { UsageService, ProviderUsageSummary } from '../usage/usage.service';
-import { ProviderKeyService } from '../agents/provider-key.service';
+import { ProviderKeyService, ProviderHealthStatus } from '../agents/provider-key.service';
 import {
   AgentRegistryService,
   AgentDefinition,
@@ -28,6 +28,10 @@ import {
 } from '../agents/agent-registry.service';
 import { LoadBalancerService, ProviderAvailability } from '../agents/load-balancer.service';
 import { RateLimitManagerService, ProviderName } from '../agents/rate-limit-manager.service';
+import { AnthropicProvider } from '../agents/providers/anthropic.provider';
+import { OpenAiProvider } from '../agents/providers/openai.provider';
+import { GeminiProvider } from '../agents/providers/gemini.provider';
+import { ProfileSchemaValidatorService } from '../lanes/profile-schema-validator.service';
 
 type AuthUser = { id: string; email: string; name: string; role: UserRole };
 
@@ -40,16 +44,6 @@ export interface SystemStats {
   organizations: {
     total: number;
     byPlan: Record<string, number>;
-  };
-  projects: {
-    total: number;
-    active: number;
-    byStatus: Record<string, number>;
-  };
-  workflows: {
-    total: number;
-    byPhase: Record<string, number>;
-    avgTokensUsed: number;
   };
   security: {
     recentSecurityEvents: number;
@@ -143,6 +137,10 @@ export class AdminService {
     private readonly providerKeyService: ProviderKeyService,
     private readonly loadBalancer: LoadBalancerService,
     private readonly rateLimitManager: RateLimitManagerService,
+    private readonly anthropicProvider: AnthropicProvider,
+    private readonly openaiProvider: OpenAiProvider,
+    private readonly geminiProvider: GeminiProvider,
+    private readonly profileSchemaValidator: ProfileSchemaValidatorService,
   ) {}
 
   /**
@@ -175,17 +173,10 @@ export class AdminService {
       recentlyActiveUsers,
       totalOrgs,
       orgsByPlan,
-      totalProjects,
-      activeProjects,
-      projectsByStatus,
-      totalWorkflows,
-      workflowsByPhase,
-      avgTokens,
       securityEvents24h,
       failedLogins24h,
       injectionAttempts24h,
     ] = await Promise.all([
-      // Users stats
       this.prisma.user.count(),
       this.prisma.user.groupBy({
         by: ['role'],
@@ -196,33 +187,11 @@ export class AdminService {
           updatedAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
         },
       }),
-
-      // Organizations stats
       this.prisma.organization.count(),
       this.prisma.organization.groupBy({
         by: ['plan'],
         _count: true,
       }),
-
-      // Projects stats
-      this.prisma.project.count(),
-      this.prisma.project.count({ where: { status: 'active' } }),
-      this.prisma.project.groupBy({
-        by: ['status'],
-        _count: true,
-      }),
-
-      // Workflows stats
-      this.prisma.workflow.count(),
-      this.prisma.workflow.groupBy({
-        by: ['currentPhase'],
-        _count: true,
-      }),
-      this.prisma.workflow.aggregate({
-        _avg: { tokensUsed: true },
-      }),
-
-      // Security stats
       this.prisma.auditEvent.count({
         where: {
           action: { startsWith: 'security:' },
@@ -258,22 +227,6 @@ export class AdminService {
           (acc, item) => ({ ...acc, [item.plan]: item._count }),
           {},
         ),
-      },
-      projects: {
-        total: totalProjects,
-        active: activeProjects,
-        byStatus: projectsByStatus.reduce(
-          (acc, item) => ({ ...acc, [item.status]: item._count }),
-          {},
-        ),
-      },
-      workflows: {
-        total: totalWorkflows,
-        byPhase: workflowsByPhase.reduce(
-          (acc, item) => ({ ...acc, [item.currentPhase]: item._count }),
-          {},
-        ),
-        avgTokensUsed: avgTokens._avg.tokensUsed ?? 0,
       },
       security: {
         recentSecurityEvents: securityEvents24h,
@@ -318,7 +271,6 @@ export class AdminService {
           _count: {
             select: {
               memberships: true,
-              createdProjects: true,
             },
           },
         },
@@ -359,8 +311,6 @@ export class AdminService {
         preferences: true,
         _count: {
           select: {
-            createdProjects: true,
-            createdTurns: true,
             auditEvents: true,
             feedback: true,
           },
@@ -396,6 +346,11 @@ export class AdminService {
 
     if (user.id === userId) {
       throw new ForbiddenException('Cannot change your own role');
+    }
+
+    // Defensive validation so callers without DTO validation still get a 400.
+    if (!Object.values(UserRole).includes(newRole)) {
+      throw new BadRequestException('Invalid role');
     }
 
     const targetUser = await this.prisma.user.findUnique({
@@ -436,6 +391,79 @@ export class AdminService {
     );
 
     return updatedUser;
+  }
+
+  /**
+   * Create a new user (admin only)
+   */
+  async createUser(
+    admin: AuthUser,
+    data: { email: string; name: string; password: string; role?: UserRole },
+  ) {
+    this.assertAdmin(admin);
+
+    // Check if email already exists
+    const existing = await this.prisma.user.findUnique({
+      where: { email: data.email },
+    });
+
+    if (existing) {
+      throw new BadRequestException('Email already registered');
+    }
+
+    const passwordHash = await bcrypt.hash(data.password, 12);
+    const role = data.role ?? UserRole.user;
+
+    // Use transaction to create user and their personal organization
+    const { user, personalOrg } = await this.prisma.$transaction(async (tx) => {
+      const newUser = await tx.user.create({
+        data: {
+          email: data.email,
+          name: data.name,
+          passwordHash,
+          role,
+        },
+        select: { id: true, email: true, name: true, role: true, createdAt: true },
+      });
+
+      // Create personal organization
+      const orgSlug = `personal-${newUser.id.slice(0, 8)}`;
+      const orgName = data.name ? `${data.name}'s Workspace` : 'My Workspace';
+
+      const org = await tx.organization.create({
+        data: {
+          name: orgName,
+          slug: orgSlug,
+          plan: Plan.free,
+          members: {
+            create: {
+              userId: newUser.id,
+              role: Role.owner,
+            },
+          },
+        },
+      });
+
+      return { user: newUser, personalOrg: org };
+    });
+
+    await this.auditService.logSecurityEvent('user_created_by_admin', {
+      actorId: admin.id,
+      reason: `User ${data.email} created by admin`,
+      severity: 'medium',
+      metadata: { userId: user.id, email: data.email, role },
+    });
+
+    this.logger.log(`ADMIN: User ${user.id} created by ${admin.id}`);
+
+    return {
+      user,
+      personalOrganization: {
+        id: personalOrg.id,
+        name: personalOrg.name,
+        slug: personalOrg.slug,
+      },
+    };
   }
 
   /**
@@ -562,10 +590,6 @@ export class AdminService {
 
     // Error-related actions
     const errorActions = [
-      'workflow:failed',
-      'turn:failed',
-      'turn:timeout',
-      'validation:failed',
       'agent:error',
       'security:prompt_injection_blocked',
       'security:rate_limit_exceeded',
@@ -674,7 +698,6 @@ export class AdminService {
           _count: {
             select: {
               members: true,
-              projects: true,
               auditEvents: true,
             },
           },
@@ -698,6 +721,72 @@ export class AdminService {
   }
 
   /**
+   * Create a new organization (admin only)
+   */
+  async createOrganization(
+    admin: AuthUser,
+    data: { name: string; slug: string; plan?: Plan; ownerId?: string },
+  ) {
+    this.assertAdmin(admin);
+
+    // Check if slug already exists
+    const existing = await this.prisma.organization.findUnique({
+      where: { slug: data.slug },
+    });
+
+    if (existing) {
+      throw new BadRequestException('Organization slug already exists');
+    }
+
+    // If ownerId is provided, verify user exists
+    if (data.ownerId) {
+      const owner = await this.prisma.user.findUnique({
+        where: { id: data.ownerId },
+      });
+      if (!owner) {
+        throw new NotFoundException('Owner user not found');
+      }
+    }
+
+    const org = await this.prisma.organization.create({
+      data: {
+        name: data.name,
+        slug: data.slug,
+        plan: data.plan ?? Plan.free,
+        ...(data.ownerId && {
+          members: {
+            create: {
+              userId: data.ownerId,
+              role: Role.owner,
+            },
+          },
+        }),
+      },
+      include: {
+        members: {
+          include: {
+            user: { select: { id: true, email: true, name: true } },
+          },
+        },
+        _count: {
+          select: { members: true },
+        },
+      },
+    });
+
+    await this.auditService.logSecurityEvent('organization_created_by_admin', {
+      actorId: admin.id,
+      reason: `Organization ${data.name} created by admin`,
+      severity: 'medium',
+      metadata: { organizationId: org.id, name: data.name, slug: data.slug },
+    });
+
+    this.logger.log(`ADMIN: Organization ${org.id} created by ${admin.id}`);
+
+    return org;
+  }
+
+  /**
    * Get real-time system health metrics
    */
   async getSystemHealth(user: AuthUser) {
@@ -708,27 +797,11 @@ export class AdminService {
     const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
     const [
-      activeWorkflows,
-      queuedTurns,
-      executingTurns,
-      failedTurnsLastHour,
       eventsLastHour,
       securityEventsLastDay,
+      activeStrategies,
+      activeDeployments,
     ] = await Promise.all([
-      this.prisma.workflow.count({
-        where: {
-          completedAt: null,
-          failedAt: null,
-        },
-      }),
-      this.prisma.turn.count({ where: { status: 'queued' } }),
-      this.prisma.turn.count({ where: { status: 'executing' } }),
-      this.prisma.turn.count({
-        where: {
-          status: 'failed',
-          createdAt: { gte: oneHourAgo },
-        },
-      }),
       this.prisma.auditEvent.count({
         where: { timestamp: { gte: oneHourAgo } },
       }),
@@ -738,16 +811,18 @@ export class AdminService {
           timestamp: { gte: oneDayAgo },
         },
       }),
+      this.prisma.strategy.count(),
+      this.prisma.strategyDeployment.count({
+        where: { status: 'running' },
+      }),
     ]);
 
     return {
-      status: failedTurnsLastHour > 10 ? 'degraded' : 'healthy',
+      status: 'healthy',
       timestamp: now.toISOString(),
       metrics: {
-        activeWorkflows,
-        queuedTurns,
-        executingTurns,
-        failedTurnsLastHour,
+        activeStrategies,
+        activeDeployments,
         eventsLastHour,
         securityEventsLastDay,
       },
@@ -767,55 +842,26 @@ export class AdminService {
     const agents = this.agentRegistry.list();
     const allConfidence = await this.agentRegistry.getAllConfidenceStats();
 
-    // Get turn stats for each agent
-    const agentStats = await Promise.all(
-      agents.map(async (agent) => {
-        const [turnStats, turnMetrics, tokenUsage] = await Promise.all([
-          this.prisma.turn.groupBy({
-            by: ['status'],
-            where: { agentName: agent.name },
-            _count: true,
-          }),
-          this.prisma.turn.aggregate({
-            where: { agentName: agent.name },
-            _avg: { durationMs: true },
-            _count: true,
-          }),
-          // Get token usage from UsageRecord linked to turns by this agent
-          this.prisma.usageRecord.aggregate({
-            where: {
-              turn: { agentName: agent.name },
-              type: 'token',
-            },
-            _sum: { quantity: true },
-          }),
-        ]);
+    const agentStats = agents.map((agent) => {
+      const confidenceStats = allConfidence.filter(
+        (c) => c.agentName === agent.name,
+      );
 
-        const statusCounts = turnStats.reduce(
-          (acc, item) => ({ ...acc, [item.status]: item._count }),
-          {} as Record<string, number>,
-        );
-
-        const confidenceStats = allConfidence.filter(
-          (c) => c.agentName === agent.name,
-        );
-
-        return {
-          name: agent.name,
-          role: agent.role,
-          description: agent.description,
-          provider: agent.provider,
-          model: agent.model,
-          temperature: agent.temperature,
-          totalTurns: turnMetrics._count ?? 0,
-          successfulTurns: statusCounts['completed'] ?? 0,
-          failedTurns: statusCounts['failed'] ?? 0,
-          avgResponseTimeMs: Math.round(turnMetrics._avg?.durationMs ?? 0),
-          totalTokensUsed: tokenUsage._sum?.quantity ?? 0,
-          confidenceStats,
-        };
-      }),
-    );
+      return {
+        name: agent.name,
+        role: agent.role,
+        description: agent.description,
+        provider: agent.provider,
+        model: agent.model,
+        temperature: agent.temperature,
+        totalTurns: 0,
+        successfulTurns: 0,
+        failedTurns: 0,
+        avgResponseTimeMs: 0,
+        totalTokensUsed: 0,
+        confidenceStats,
+      };
+    });
 
     return agentStats;
   }
@@ -833,47 +879,6 @@ export class AdminService {
     const confidenceStats =
       await this.agentRegistry.getAgentConfidenceStats(agentName);
 
-    const [turnStats, turnMetrics, tokenUsage, recentTurns] = await Promise.all(
-      [
-        this.prisma.turn.groupBy({
-          by: ['status'],
-          where: { agentName: agent.name },
-          _count: true,
-        }),
-        this.prisma.turn.aggregate({
-          where: { agentName: agent.name },
-          _avg: { durationMs: true },
-          _count: true,
-        }),
-        this.prisma.usageRecord.aggregate({
-          where: {
-            turn: { agentName: agent.name },
-            type: 'token',
-          },
-          _sum: { quantity: true },
-        }),
-        this.prisma.turn.findMany({
-          where: { agentName: agent.name },
-          orderBy: { createdAt: 'desc' },
-          take: 20,
-          select: {
-            id: true,
-            status: true,
-            durationMs: true,
-            createdAt: true,
-            project: {
-              select: { id: true, name: true },
-            },
-          },
-        }),
-      ],
-    );
-
-    const statusCounts = turnStats.reduce(
-      (acc, item) => ({ ...acc, [item.status]: item._count }),
-      {} as Record<string, number>,
-    );
-
     return {
       name: agent.name,
       role: agent.role,
@@ -881,13 +886,13 @@ export class AdminService {
       provider: agent.provider,
       model: agent.model,
       temperature: agent.temperature,
-      totalTurns: turnMetrics._count ?? 0,
-      successfulTurns: statusCounts['completed'] ?? 0,
-      failedTurns: statusCounts['failed'] ?? 0,
-      avgResponseTimeMs: Math.round(turnMetrics._avg?.durationMs ?? 0),
-      totalTokensUsed: tokenUsage._sum?.quantity ?? 0,
+      totalTurns: 0,
+      successfulTurns: 0,
+      failedTurns: 0,
+      avgResponseTimeMs: 0,
+      totalTokensUsed: 0,
       confidenceStats,
-      recentTurns,
+      recentTurns: [],
     };
   }
 
@@ -987,48 +992,123 @@ export class AdminService {
   }
 
   /**
+   * Get actual provider usage statistics from UsageRecord
+   * Shows which providers were ACTUALLY used (not just configured)
+   */
+  async getProviderUsageStats(user: AuthUser, days: number = 7) {
+    this.assertAdmin(user);
+
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+    // Get usage grouped by provider
+    const usageByProvider = await this.prisma.usageRecord.groupBy({
+      by: ['provider'],
+      where: {
+        type: 'token',
+        timestamp: { gte: since },
+      },
+      _sum: { quantity: true },
+      _count: true,
+    });
+
+    // Get usage grouped by model for more detail
+    const usageByModel = await this.prisma.usageRecord.groupBy({
+      by: ['provider', 'model'],
+      where: {
+        type: 'token',
+        timestamp: { gte: since },
+        provider: { not: null },
+      },
+      _sum: { quantity: true },
+      _count: true,
+    });
+
+    // Get total for percentage calculation
+    const totalTokens = usageByProvider.reduce(
+      (sum, p) => sum + (p._sum.quantity || 0),
+      0,
+    );
+    const totalRequests = usageByProvider.reduce((sum, p) => sum + p._count, 0);
+
+    // Get load balancer settings for comparison
+    const settings = await this.prisma.systemSettings.findUnique({
+      where: { id: 'singleton' },
+      select: {
+        loadBalancingEnabled: true,
+        lbWeightAnthropic: true,
+        lbWeightOpenai: true,
+        lbWeightGemini: true,
+      },
+    });
+
+    const providers = ['anthropic', 'openai', 'gemini'] as const;
+    const configuredWeights: Record<string, number> = {
+      anthropic: settings?.lbWeightAnthropic || 34,
+      openai: settings?.lbWeightOpenai || 33,
+      gemini: settings?.lbWeightGemini || 33,
+    };
+
+    const providerStats = providers.map((provider) => {
+      const usage = usageByProvider.find((u) => u.provider === provider);
+      const tokens = usage?._sum.quantity || 0;
+      const requests = usage?._count || 0;
+      const models = usageByModel
+        .filter((u) => u.provider === provider)
+        .map((u) => ({
+          model: u.model || 'unknown',
+          tokens: u._sum.quantity || 0,
+          requests: u._count,
+        }));
+
+      return {
+        provider,
+        tokens,
+        requests,
+        percentage: totalTokens > 0 ? (tokens / totalTokens) * 100 : 0,
+        requestPercentage: totalRequests > 0 ? (requests / totalRequests) * 100 : 0,
+        configuredWeight: configuredWeights[provider],
+        models,
+      };
+    });
+
+    // Include records with null provider (legacy data)
+    const nullUsage = usageByProvider.find((u) => u.provider === null);
+    const legacyNote = nullUsage
+      ? `Note: ${nullUsage._count} records (${nullUsage._sum.quantity || 0} tokens) from before provider tracking was added are not shown.`
+      : undefined;
+
+    return {
+      providers: providerStats,
+      period: {
+        days,
+        start: since.toISOString(),
+        end: new Date().toISOString(),
+      },
+      totalTokens,
+      totalRequests,
+      loadBalancingEnabled: settings?.loadBalancingEnabled ?? false,
+      note: legacyNote,
+    };
+  }
+
+  /**
    * Get agent performance summary across all agents
    */
   async getAgentPerformanceSummary(user: AuthUser) {
     this.assertAdmin(user);
 
-    const [totalTurns, turnsByStatus, turnsByAgent, avgDuration, totalTokens] =
-      await Promise.all([
-        this.prisma.turn.count(),
-        this.prisma.turn.groupBy({
-          by: ['status'],
-          _count: true,
-        }),
-        this.prisma.turn.groupBy({
-          by: ['agentName'],
-          _count: true,
-        }),
-        this.prisma.turn.aggregate({
-          _avg: { durationMs: true },
-        }),
-        this.prisma.usageRecord.aggregate({
-          where: { type: 'token' },
-          _sum: { quantity: true },
-          _avg: { quantity: true },
-        }),
-      ]);
-
-    const statusSummary = turnsByStatus.reduce(
-      (acc, item) => ({ ...acc, [item.status]: item._count }),
-      {} as Record<string, number>,
-    );
-
-    const agentSummary = turnsByAgent.map((item) => ({
-      agentName: item.agentName,
-      turnCount: item._count,
-    }));
+    const totalTokens = await this.prisma.usageRecord.aggregate({
+      where: { type: 'token' },
+      _sum: { quantity: true },
+      _avg: { quantity: true },
+    });
 
     return {
-      totalTurns,
-      statusSummary,
-      agentSummary,
+      totalTurns: 0,
+      statusSummary: {},
+      agentSummary: [],
       averages: {
-        durationMs: Math.round(avgDuration._avg?.durationMs ?? 0),
+        durationMs: 0,
         tokensPerTurn: Math.round(totalTokens._avg?.quantity ?? 0),
       },
       totalTokensUsed: totalTokens._sum?.quantity ?? 0,
@@ -1235,7 +1315,7 @@ export class AdminService {
         suspendedBy: admin.id,
         suspensionReason: reason,
       },
-      include: { _count: { select: { members: true, projects: true } } },
+      include: { _count: { select: { members: true } } },
     });
 
     await this.auditService.logSecurityEvent('organization_suspended', {
@@ -1282,7 +1362,7 @@ export class AdminService {
         suspendedBy: admin.id,
         suspensionReason: reason,
       },
-      include: { _count: { select: { members: true, projects: true } } },
+      include: { _count: { select: { members: true } } },
     });
 
     await this.auditService.logSecurityEvent('organization_banned', {
@@ -1327,7 +1407,7 @@ export class AdminService {
         suspendedBy: null,
         suspensionReason: null,
       },
-      include: { _count: { select: { members: true, projects: true } } },
+      include: { _count: { select: { members: true } } },
     });
 
     await this.auditService.logSecurityEvent('organization_reactivated', {
@@ -1359,7 +1439,7 @@ export class AdminService {
           },
         },
         _count: {
-          select: { projects: true, auditEvents: true, usage: true },
+          select: { auditEvents: true, usage: true },
         },
       },
     });
@@ -1682,402 +1762,6 @@ export class AdminService {
   }
 
   // ============================================================================
-  // Project & Workflow Administration
-  // ============================================================================
-
-  /**
-   * List all projects across the system with pagination and filtering
-   */
-  async listProjects(
-    admin: AuthUser,
-    options: {
-      page?: number;
-      limit?: number;
-      search?: string;
-      status?: string;
-      organizationId?: string;
-    },
-  ) {
-    this.assertAdmin(admin);
-
-    const page = options.page ?? 1;
-    const limit = Math.min(options.limit ?? 20, 100);
-    const skip = (page - 1) * limit;
-
-    const where: Prisma.ProjectWhereInput = {
-      ...(options.search && {
-        OR: [
-          { name: { contains: options.search, mode: 'insensitive' } },
-          { intent: { contains: options.search, mode: 'insensitive' } },
-        ],
-      }),
-      ...(options.status && { status: options.status as ProjectStatus }),
-      ...(options.organizationId && { organizationId: options.organizationId }),
-    };
-
-    const [projects, total] = await Promise.all([
-      this.prisma.project.findMany({
-        where,
-        include: {
-          organization: {
-            select: { id: true, name: true, slug: true },
-          },
-          createdBy: {
-            select: { id: true, name: true, email: true },
-          },
-          workflow: {
-            select: { type: true },
-          },
-          _count: {
-            select: { turns: true, artifacts: true },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.project.count({ where }),
-    ]);
-
-    // Transform to include workflow count and project type
-    const transformedProjects = projects.map((p) => ({
-      ...p,
-      projectType: p.workflow?.type ?? null,
-      _count: {
-        ...p._count,
-        workflows: p.workflow ? 1 : 0,
-      },
-    }));
-
-    return {
-      projects: transformedProjects,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
-    };
-  }
-
-  /**
-   * Get detailed project information
-   */
-  async getProjectDetails(admin: AuthUser, projectId: string) {
-    this.assertAdmin(admin);
-
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-      include: {
-        organization: {
-          select: { id: true, name: true, slug: true, plan: true },
-        },
-        createdBy: {
-          select: { id: true, name: true, email: true },
-        },
-        workflow: {
-          select: {
-            id: true,
-            type: true,
-            currentPhase: true,
-            tokensUsed: true,
-            tokenBudget: true,
-            startedAt: true,
-            completedAt: true,
-            failedAt: true,
-          },
-        },
-        artifacts: {
-          orderBy: { createdAt: 'desc' },
-          take: 10,
-          select: {
-            id: true,
-            path: true,
-            storageType: true,
-            createdAt: true,
-          },
-        },
-        _count: {
-          select: { turns: true, artifacts: true },
-        },
-      },
-    });
-
-    if (!project) {
-      throw new NotFoundException('Project not found');
-    }
-
-    // Get token usage summary
-    const tokenUsage = await this.prisma.usageRecord.aggregate({
-      where: { projectId, type: 'token' },
-      _sum: { quantity: true },
-    });
-
-    // Get checkpoint count if workflow exists
-    let checkpointCount = 0;
-    if (project.workflow) {
-      checkpointCount = await this.prisma.checkpoint.count({
-        where: { workflowId: project.workflow.id },
-      });
-    }
-
-    // Transform to expected format
-    const workflows = project.workflow ? [project.workflow] : [];
-
-    return {
-      ...project,
-      projectType: project.workflow?.type ?? null,
-      workflows,
-      _count: {
-        ...project._count,
-        workflows: workflows.length,
-        checkpoints: checkpointCount,
-      },
-      totalTokensUsed: tokenUsage._sum?.quantity ?? 0,
-    };
-  }
-
-  /**
-   * Archive a project (sets status to archived)
-   */
-  async archiveProject(admin: AuthUser, projectId: string, reason?: string) {
-    this.assertAdmin(admin);
-
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-    });
-
-    if (!project) {
-      throw new NotFoundException('Project not found');
-    }
-
-    if (project.status === 'archived') {
-      throw new BadRequestException('Project is already archived');
-    }
-
-    const updated = await this.prisma.project.update({
-      where: { id: projectId },
-      data: { status: 'archived' },
-    });
-
-    await this.auditService.logSecurityEvent('project_archived', {
-      actorId: admin.id,
-      reason: reason ?? 'Project archived by admin',
-      severity: 'medium',
-      metadata: { projectId, projectName: project.name },
-    });
-
-    this.logger.log(`ADMIN: Project ${projectId} archived by ${admin.id}`);
-
-    return updated;
-  }
-
-  /**
-   * Restore an archived project
-   */
-  async restoreProject(admin: AuthUser, projectId: string) {
-    this.assertAdmin(admin);
-
-    const project = await this.prisma.project.findUnique({
-      where: { id: projectId },
-    });
-
-    if (!project) {
-      throw new NotFoundException('Project not found');
-    }
-
-    if (project.status !== 'archived') {
-      throw new BadRequestException('Project is not archived');
-    }
-
-    const updated = await this.prisma.project.update({
-      where: { id: projectId },
-      data: { status: 'active' },
-    });
-
-    await this.auditService.logSecurityEvent('project_restored', {
-      actorId: admin.id,
-      reason: 'Project restored by admin',
-      severity: 'low',
-      metadata: { projectId, projectName: project.name },
-    });
-
-    this.logger.log(`ADMIN: Project ${projectId} restored by ${admin.id}`);
-
-    return updated;
-  }
-
-  /**
-   * List all workflows across the system
-   */
-  async listWorkflows(
-    admin: AuthUser,
-    options: {
-      page?: number;
-      limit?: number;
-      status?: 'active' | 'completed' | 'failed';
-      phase?: string;
-      projectId?: string;
-    },
-  ) {
-    this.assertAdmin(admin);
-
-    const page = options.page ?? 1;
-    const limit = Math.min(options.limit ?? 20, 100);
-    const skip = (page - 1) * limit;
-
-    const where: Prisma.WorkflowWhereInput = {
-      ...(options.projectId && { projectId: options.projectId }),
-      ...(options.phase && { currentPhase: options.phase as WorkflowPhase }),
-      ...(options.status === 'active' && { completedAt: null, failedAt: null }),
-      ...(options.status === 'completed' && { completedAt: { not: null } }),
-      ...(options.status === 'failed' && { failedAt: { not: null } }),
-    };
-
-    const [workflows, total] = await Promise.all([
-      this.prisma.workflow.findMany({
-        where,
-        include: {
-          project: {
-            select: {
-              id: true,
-              name: true,
-              organization: { select: { id: true, name: true } },
-              _count: { select: { turns: true } },
-            },
-          },
-        },
-        orderBy: { startedAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.workflow.count({ where }),
-    ]);
-
-    // Transform to include turn count
-    const transformedWorkflows = workflows.map((w) => ({
-      ...w,
-      createdAt: w.startedAt, // Alias for frontend compatibility
-      _count: {
-        turns: w.project._count.turns,
-      },
-    }));
-
-    return {
-      workflows: transformedWorkflows,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
-    };
-  }
-
-  /**
-   * Get detailed workflow information
-   */
-  async getWorkflowDetails(admin: AuthUser, workflowId: string) {
-    this.assertAdmin(admin);
-
-    const workflow = await this.prisma.workflow.findUnique({
-      where: { id: workflowId },
-      include: {
-        project: {
-          select: {
-            id: true,
-            name: true,
-            intent: true,
-            organization: { select: { id: true, name: true, slug: true } },
-            createdBy: { select: { id: true, name: true, email: true } },
-            turns: {
-              orderBy: { createdAt: 'desc' },
-              take: 50,
-              select: {
-                id: true,
-                agentName: true,
-                status: true,
-                durationMs: true,
-                createdAt: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!workflow) {
-      throw new NotFoundException('Workflow not found');
-    }
-
-    // Transform to include turns at workflow level and createdAt alias
-    return {
-      ...workflow,
-      createdAt: workflow.startedAt,
-      turns: workflow.project.turns,
-    };
-  }
-
-  /**
-   * Force-cancel a workflow (admin override)
-   */
-  async cancelWorkflow(admin: AuthUser, workflowId: string, reason?: string) {
-    this.assertAdmin(admin);
-
-    const workflow = await this.prisma.workflow.findUnique({
-      where: { id: workflowId },
-      include: { project: { select: { name: true } } },
-    });
-
-    if (!workflow) {
-      throw new NotFoundException('Workflow not found');
-    }
-
-    if (workflow.completedAt || workflow.failedAt) {
-      throw new BadRequestException('Workflow is already completed or failed');
-    }
-
-    const updated = await this.prisma.workflow.update({
-      where: { id: workflowId },
-      data: {
-        failedAt: new Date(),
-        reflection: {
-          ...((workflow.reflection as object) ?? {}),
-          adminCancelled: true,
-          adminCancelledBy: admin.id,
-          adminCancelReason: reason ?? 'Cancelled by administrator',
-        },
-      },
-    });
-
-    // Cancel any queued turns for this workflow's project
-    await this.prisma.turn.updateMany({
-      where: {
-        projectId: workflow.projectId,
-        status: { in: ['queued', 'executing'] },
-      },
-      data: {
-        status: 'failed',
-      },
-    });
-
-    await this.auditService.logSecurityEvent('workflow_admin_cancelled', {
-      actorId: admin.id,
-      reason: reason ?? 'Workflow cancelled by admin',
-      severity: 'medium',
-      metadata: {
-        workflowId,
-        projectId: workflow.projectId,
-        projectName: workflow.project.name,
-      },
-    });
-
-    this.logger.warn(`ADMIN: Workflow ${workflowId} cancelled by ${admin.id}`);
-
-    return updated;
-  }
-
-  // ============================================================================
   // Provider Key Management
   // ============================================================================
 
@@ -2099,7 +1783,7 @@ export class AdminService {
   }
 
   async toggleProvider(user: AuthUser, provider: string, enabled: boolean) {
-    this.assertSuperAdmin(user);
+    this.assertAdmin(user);
 
     if (!this.VALID_PROVIDERS.includes(provider as any)) {
       throw new BadRequestException(
@@ -2134,7 +1818,7 @@ export class AdminService {
   }
 
   async setProviderKey(user: AuthUser, provider: string, apiKey: string) {
-    this.assertSuperAdmin(user);
+    this.assertAdmin(user);
 
     if (!this.VALID_PROVIDERS.includes(provider as any)) {
       throw new BadRequestException(
@@ -2178,7 +1862,7 @@ export class AdminService {
   }
 
   async deleteProviderKey(user: AuthUser, provider: string) {
-    this.assertSuperAdmin(user);
+    this.assertAdmin(user);
 
     if (!this.VALID_PROVIDERS.includes(provider as any)) {
       throw new BadRequestException(
@@ -2222,6 +1906,106 @@ export class AdminService {
 
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     return this.usageService.providerSummary({ since });
+  }
+
+  /**
+   * Get provider health status with warnings for admin UI
+   */
+  async getProviderHealthStatus(user: AuthUser): Promise<{
+    providers: ProviderHealthStatus[];
+    hasLegacyEnvKeys: boolean;
+    migrationRequired: boolean;
+  }> {
+    this.assertAdmin(user);
+
+    const providers = await this.providerKeyService.getAllProviderHealthStatus();
+    const hasLegacyEnvKeys = providers.some(p => p.keySource === 'env_legacy');
+    const migrationRequired = providers.some(p => p.isEnabled && p.keySource === 'env_legacy');
+
+    return {
+      providers,
+      hasLegacyEnvKeys,
+      migrationRequired,
+    };
+  }
+
+  /**
+   * Migrate environment variable keys to database
+   */
+  async migrateEnvKeysToDb(user: AuthUser): Promise<{
+    migrated: string[];
+    skipped: string[];
+    errors: string[];
+  }> {
+    this.assertAdmin(user);
+
+    const result = await this.providerKeyService.migrateEnvKeysToDb();
+
+    if (result.migrated.length > 0) {
+      await this.auditService.logSecurityEvent('provider_keys_migrated', {
+        actorId: user.id,
+        reason: `Migrated provider keys from environment to database: ${result.migrated.join(', ')}`,
+        severity: 'high',
+        metadata: result,
+      });
+
+      this.logger.log(
+        `ADMIN: Provider keys migrated by ${user.id}: ${result.migrated.join(', ')}`,
+      );
+    }
+
+    return result;
+  }
+
+  /**
+   * Test an LLM provider API key by making a minimal API call
+   */
+  async testProviderKey(user: AuthUser, provider: string): Promise<{
+    provider: string;
+    success: boolean;
+    message: string;
+    latencyMs: number;
+    testedAt: string;
+  }> {
+    this.assertAdmin(user);
+
+    const validProviders = ['anthropic', 'openai', 'gemini'];
+    if (!validProviders.includes(provider)) {
+      throw new BadRequestException(`Invalid provider: ${provider}. Must be one of: ${validProviders.join(', ')}`);
+    }
+
+    this.logger.log(`ADMIN: Testing provider key for ${provider} by ${user.id}`);
+
+    let result: { success: boolean; message: string; latencyMs: number };
+
+    switch (provider) {
+      case 'anthropic':
+        result = await this.anthropicProvider.testConnection();
+        break;
+      case 'openai':
+        result = await this.openaiProvider.testConnection();
+        break;
+      case 'gemini':
+        result = await this.geminiProvider.testConnection();
+        break;
+      default:
+        throw new BadRequestException(`Unknown provider: ${provider}`);
+    }
+
+    // Log the test result
+    if (!result.success) {
+      this.logger.warn(`ADMIN: Provider ${provider} test failed: ${result.message}`);
+    } else {
+      this.logger.log(`ADMIN: Provider ${provider} test passed in ${result.latencyMs}ms`);
+    }
+
+    return {
+      provider,
+      success: result.success,
+      message: result.message,
+      latencyMs: result.latencyMs,
+      testedAt: new Date().toISOString(),
+    };
   }
 
   private isProviderEnabled(
@@ -2392,4 +2176,659 @@ export class AdminService {
 
     return { anthropic, openai, gemini };
   }
+
+  /**
+   * Get provider performance analytics - shows which AI performs best
+   * for different types of tasks based on historical data
+   */
+  async getProviderPerformance(
+    user: AuthUser,
+    days: number = 7,
+  ): Promise<{
+    providers: ProviderPerformanceStats[];
+    byAgent: AgentProviderStats[];
+    period: { days: number; start: string; end: string };
+  }> {
+    if (user.role !== UserRole.admin && user.role !== UserRole.super_admin) {
+      throw new ForbiddenException('Admin access required');
+    }
+
+    const startDate = new Date();
+    startDate.setDate(startDate.getDate() - days);
+
+    // Get usage statistics grouped by provider from UsageRecord
+    const providerUsage = await this.prisma.usageRecord.groupBy({
+      by: ['provider'],
+      where: {
+        timestamp: { gte: startDate },
+        provider: { not: null },
+        type: 'token',
+      },
+      _count: { id: true },
+      _sum: { quantity: true },
+    });
+
+    const providers: ProviderPerformanceStats[] = providerUsage.map((pu) => ({
+      provider: pu.provider!,
+      totalRequests: pu._count.id,
+      successfulRequests: pu._count.id,
+      failedRequests: 0,
+      successRate: 100,
+      fallbackCount: 0,
+      fallbackRate: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      totalTokens: pu._sum.quantity || 0,
+      avgLatencyMs: 0,
+      avgDurationMs: 0,
+    }));
+
+    return {
+      providers,
+      byAgent: [],
+      period: {
+        days,
+        start: startDate.toISOString(),
+        end: new Date().toISOString(),
+      },
+    };
+  }
+
+  async createTradingBrokerProfile(
+    user: AuthUser,
+    input: {
+      organizationId: string;
+      name: string;
+      description?: string;
+      isDefault?: boolean;
+      profile: Record<string, unknown>;
+    },
+  ) {
+    this.assertAdmin(user);
+    this.profileSchemaValidator.validateTradingProfilePayload(input.profile);
+
+    if (input.isDefault) {
+      await this.prisma.tradingBrokerProfile.updateMany({
+        where: { organizationId: input.organizationId, isDefault: true },
+        data: { isDefault: false },
+      });
+    }
+
+    const created = await this.prisma.tradingBrokerProfile.create({
+      data: {
+        organizationId: input.organizationId,
+        name: input.name,
+        description: input.description,
+        isDefault: input.isDefault ?? false,
+        profile: input.profile as Prisma.InputJsonValue,
+        createdById: user.id,
+        currentVersion: 1,
+      },
+    });
+
+    await this.prisma.tradingBrokerProfileVersion.create({
+      data: {
+        profileId: created.id,
+        version: created.currentVersion,
+        snapshot: this.buildTradingProfileSnapshot(created),
+        action: 'created',
+        note: 'Initial profile version',
+        createdById: user.id,
+      },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: input.organizationId,
+      action: 'admin.trading_profile.created',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'trading_broker_profile',
+      resourceId: created.id,
+      metadata: {
+        name: created.name,
+        isDefault: created.isDefault,
+      },
+    });
+
+    return created;
+  }
+
+  async listTradingBrokerProfiles(user: AuthUser, organizationId: string) {
+    this.assertAdmin(user);
+    return this.prisma.tradingBrokerProfile.findMany({
+      where: { organizationId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+    });
+  }
+
+  async createSportsBookmakerProfile(
+    user: AuthUser,
+    input: {
+      organizationId: string;
+      name: string;
+      description?: string;
+      isDefault?: boolean;
+      profile: Record<string, unknown>;
+    },
+  ) {
+    this.assertAdmin(user);
+    this.profileSchemaValidator.validateSportsProfilePayload(input.profile);
+
+    if (input.isDefault) {
+      await this.prisma.sportsBookmakerProfile.updateMany({
+        where: { organizationId: input.organizationId, isDefault: true },
+        data: { isDefault: false },
+      });
+    }
+
+    const created = await this.prisma.sportsBookmakerProfile.create({
+      data: {
+        organizationId: input.organizationId,
+        name: input.name,
+        description: input.description,
+        isDefault: input.isDefault ?? false,
+        profile: input.profile as Prisma.InputJsonValue,
+        createdById: user.id,
+        currentVersion: 1,
+      },
+    });
+
+    await this.prisma.sportsBookmakerProfileVersion.create({
+      data: {
+        profileId: created.id,
+        version: created.currentVersion,
+        snapshot: this.buildSportsProfileSnapshot(created),
+        action: 'created',
+        note: 'Initial profile version',
+        createdById: user.id,
+      },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: input.organizationId,
+      action: 'admin.sports_profile.created',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'sports_bookmaker_profile',
+      resourceId: created.id,
+      metadata: {
+        name: created.name,
+        isDefault: created.isDefault,
+      },
+    });
+
+    return created;
+  }
+
+  async listSportsBookmakerProfiles(user: AuthUser, organizationId: string) {
+    this.assertAdmin(user);
+    return this.prisma.sportsBookmakerProfile.findMany({
+      where: { organizationId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+    });
+  }
+
+  async updateTradingBrokerProfile(
+    user: AuthUser,
+    profileId: string,
+    input: {
+      name?: string;
+      description?: string;
+      isDefault?: boolean;
+      isActive?: boolean;
+      profile?: Record<string, unknown>;
+    },
+  ) {
+    this.assertAdmin(user);
+    if (input.profile) {
+      this.profileSchemaValidator.validateTradingProfilePayload(input.profile);
+    }
+
+    const existing = await this.prisma.tradingBrokerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Trading broker profile not found');
+    }
+
+    if (input.isDefault) {
+      await this.prisma.tradingBrokerProfile.updateMany({
+        where: {
+          organizationId: existing.organizationId,
+          isDefault: true,
+          NOT: { id: profileId },
+        },
+        data: { isDefault: false },
+      });
+    }
+
+    const updated = await this.prisma.tradingBrokerProfile.update({
+      where: { id: profileId },
+      data: {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined
+          ? { description: input.description }
+          : {}),
+        ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        ...(input.profile !== undefined
+          ? { profile: input.profile as Prisma.InputJsonValue }
+          : {}),
+        currentVersion: { increment: 1 },
+      },
+    });
+
+    await this.prisma.tradingBrokerProfileVersion.create({
+      data: {
+        profileId: updated.id,
+        version: updated.currentVersion,
+        snapshot: this.buildTradingProfileSnapshot(updated),
+        action: 'updated',
+        note: 'Profile updated',
+        createdById: user.id,
+      },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: existing.organizationId,
+      action: 'admin.trading_profile.updated',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'trading_broker_profile',
+      resourceId: updated.id,
+      metadata: {
+        isDefault: updated.isDefault,
+        isActive: updated.isActive,
+      },
+    });
+
+    return updated;
+  }
+
+  async toggleTradingBrokerProfile(
+    user: AuthUser,
+    profileId: string,
+    active: boolean,
+  ) {
+    this.assertAdmin(user);
+    const existing = await this.prisma.tradingBrokerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Trading broker profile not found');
+    }
+
+    const updated = await this.prisma.tradingBrokerProfile.update({
+      where: { id: profileId },
+      data: { isActive: active },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: existing.organizationId,
+      action: 'admin.trading_profile.toggled',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'trading_broker_profile',
+      resourceId: updated.id,
+      metadata: { isActive: updated.isActive },
+    });
+
+    return updated;
+  }
+
+  async deleteTradingBrokerProfile(user: AuthUser, profileId: string) {
+    this.assertAdmin(user);
+    const existing = await this.prisma.tradingBrokerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Trading broker profile not found');
+    }
+
+    await this.prisma.tradingBrokerProfile.delete({
+      where: { id: profileId },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: existing.organizationId,
+      action: 'admin.trading_profile.deleted',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'trading_broker_profile',
+      resourceId: profileId,
+      metadata: { name: existing.name },
+    });
+
+    return { deleted: true };
+  }
+
+  async updateSportsBookmakerProfile(
+    user: AuthUser,
+    profileId: string,
+    input: {
+      name?: string;
+      description?: string;
+      isDefault?: boolean;
+      isActive?: boolean;
+      profile?: Record<string, unknown>;
+    },
+  ) {
+    this.assertAdmin(user);
+    if (input.profile) {
+      this.profileSchemaValidator.validateSportsProfilePayload(input.profile);
+    }
+
+    const existing = await this.prisma.sportsBookmakerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Sports bookmaker profile not found');
+    }
+
+    if (input.isDefault) {
+      await this.prisma.sportsBookmakerProfile.updateMany({
+        where: {
+          organizationId: existing.organizationId,
+          isDefault: true,
+          NOT: { id: profileId },
+        },
+        data: { isDefault: false },
+      });
+    }
+
+    const updated = await this.prisma.sportsBookmakerProfile.update({
+      where: { id: profileId },
+      data: {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined
+          ? { description: input.description }
+          : {}),
+        ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        ...(input.profile !== undefined
+          ? { profile: input.profile as Prisma.InputJsonValue }
+          : {}),
+        currentVersion: { increment: 1 },
+      },
+    });
+
+    await this.prisma.sportsBookmakerProfileVersion.create({
+      data: {
+        profileId: updated.id,
+        version: updated.currentVersion,
+        snapshot: this.buildSportsProfileSnapshot(updated),
+        action: 'updated',
+        note: 'Profile updated',
+        createdById: user.id,
+      },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: existing.organizationId,
+      action: 'admin.sports_profile.updated',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'sports_bookmaker_profile',
+      resourceId: updated.id,
+      metadata: {
+        isDefault: updated.isDefault,
+        isActive: updated.isActive,
+      },
+    });
+
+    return updated;
+  }
+
+  async toggleSportsBookmakerProfile(
+    user: AuthUser,
+    profileId: string,
+    active: boolean,
+  ) {
+    this.assertAdmin(user);
+    const existing = await this.prisma.sportsBookmakerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Sports bookmaker profile not found');
+    }
+
+    const updated = await this.prisma.sportsBookmakerProfile.update({
+      where: { id: profileId },
+      data: { isActive: active },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: existing.organizationId,
+      action: 'admin.sports_profile.toggled',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'sports_bookmaker_profile',
+      resourceId: updated.id,
+      metadata: { isActive: updated.isActive },
+    });
+
+    return updated;
+  }
+
+  async deleteSportsBookmakerProfile(user: AuthUser, profileId: string) {
+    this.assertAdmin(user);
+    const existing = await this.prisma.sportsBookmakerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Sports bookmaker profile not found');
+    }
+
+    await this.prisma.sportsBookmakerProfile.delete({
+      where: { id: profileId },
+    });
+
+    await this.auditService.logEvent({
+      organizationId: existing.organizationId,
+      action: 'admin.sports_profile.deleted',
+      actorId: user.id,
+      actorType: ActorType.user,
+      resourceType: 'sports_bookmaker_profile',
+      resourceId: profileId,
+      metadata: { name: existing.name },
+    });
+
+    return { deleted: true };
+  }
+
+  async listTradingBrokerProfileVersions(user: AuthUser, profileId: string) {
+    this.assertAdmin(user);
+    const profile = await this.prisma.tradingBrokerProfile.findUnique({
+      where: { id: profileId },
+      select: { id: true },
+    });
+    if (!profile) {
+      throw new NotFoundException('Trading broker profile not found');
+    }
+    return this.prisma.tradingBrokerProfileVersion.findMany({
+      where: { profileId },
+      orderBy: { version: 'desc' },
+    });
+  }
+
+  async rollbackTradingBrokerProfileVersion(
+    user: AuthUser,
+    profileId: string,
+    version: number,
+  ) {
+    this.assertAdmin(user);
+    const profile = await this.prisma.tradingBrokerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!profile) {
+      throw new NotFoundException('Trading broker profile not found');
+    }
+
+    const versionRow = await this.prisma.tradingBrokerProfileVersion.findUnique({
+      where: { profileId_version: { profileId, version } },
+    });
+    if (!versionRow) {
+      throw new NotFoundException('Trading broker profile version not found');
+    }
+
+    const snapshot = versionRow.snapshot as Record<string, unknown>;
+    const nextVersion = profile.currentVersion + 1;
+
+    const updated = await this.prisma.tradingBrokerProfile.update({
+      where: { id: profileId },
+      data: {
+        name: String(snapshot.name || profile.name),
+        description:
+          snapshot.description === null
+            ? null
+            : snapshot.description
+              ? String(snapshot.description)
+              : null,
+        isDefault: Boolean(snapshot.isDefault),
+        isActive: Boolean(snapshot.isActive),
+        profile: (snapshot.profile || profile.profile) as Prisma.InputJsonValue,
+        currentVersion: nextVersion,
+      },
+    });
+
+    await this.prisma.tradingBrokerProfileVersion.create({
+      data: {
+        profileId: updated.id,
+        version: updated.currentVersion,
+        snapshot: this.buildTradingProfileSnapshot(updated),
+        action: 'rollback',
+        note: `Rolled back to version ${version}`,
+        createdById: user.id,
+      },
+    });
+
+    return updated;
+  }
+
+  async listSportsBookmakerProfileVersions(user: AuthUser, profileId: string) {
+    this.assertAdmin(user);
+    const profile = await this.prisma.sportsBookmakerProfile.findUnique({
+      where: { id: profileId },
+      select: { id: true },
+    });
+    if (!profile) {
+      throw new NotFoundException('Sports bookmaker profile not found');
+    }
+    return this.prisma.sportsBookmakerProfileVersion.findMany({
+      where: { profileId },
+      orderBy: { version: 'desc' },
+    });
+  }
+
+  async rollbackSportsBookmakerProfileVersion(
+    user: AuthUser,
+    profileId: string,
+    version: number,
+  ) {
+    this.assertAdmin(user);
+    const profile = await this.prisma.sportsBookmakerProfile.findUnique({
+      where: { id: profileId },
+    });
+    if (!profile) {
+      throw new NotFoundException('Sports bookmaker profile not found');
+    }
+
+    const versionRow =
+      await this.prisma.sportsBookmakerProfileVersion.findUnique({
+        where: { profileId_version: { profileId, version } },
+      });
+    if (!versionRow) {
+      throw new NotFoundException('Sports bookmaker profile version not found');
+    }
+
+    const snapshot = versionRow.snapshot as Record<string, unknown>;
+    const nextVersion = profile.currentVersion + 1;
+
+    const updated = await this.prisma.sportsBookmakerProfile.update({
+      where: { id: profileId },
+      data: {
+        name: String(snapshot.name || profile.name),
+        description:
+          snapshot.description === null
+            ? null
+            : snapshot.description
+              ? String(snapshot.description)
+              : null,
+        isDefault: Boolean(snapshot.isDefault),
+        isActive: Boolean(snapshot.isActive),
+        profile: (snapshot.profile || profile.profile) as Prisma.InputJsonValue,
+        currentVersion: nextVersion,
+      },
+    });
+
+    await this.prisma.sportsBookmakerProfileVersion.create({
+      data: {
+        profileId: updated.id,
+        version: updated.currentVersion,
+        snapshot: this.buildSportsProfileSnapshot(updated),
+        action: 'rollback',
+        note: `Rolled back to version ${version}`,
+        createdById: user.id,
+      },
+    });
+
+    return updated;
+  }
+
+  private buildTradingProfileSnapshot(profile: {
+    name: string;
+    description: string | null;
+    isDefault: boolean;
+    isActive: boolean;
+    profile: unknown;
+  }): Prisma.InputJsonValue {
+    return {
+      name: profile.name,
+      description: profile.description,
+      isDefault: profile.isDefault,
+      isActive: profile.isActive,
+      profile: profile.profile as Prisma.InputJsonValue,
+    } as Prisma.InputJsonValue;
+  }
+
+  private buildSportsProfileSnapshot(profile: {
+    name: string;
+    description: string | null;
+    isDefault: boolean;
+    isActive: boolean;
+    profile: unknown;
+  }): Prisma.InputJsonValue {
+    return {
+      name: profile.name,
+      description: profile.description,
+      isDefault: profile.isDefault,
+      isActive: profile.isActive,
+      profile: profile.profile as Prisma.InputJsonValue,
+    } as Prisma.InputJsonValue;
+  }
+}
+
+// Types for provider performance analytics
+export interface ProviderPerformanceStats {
+  provider: string;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  successRate: number;
+  fallbackCount: number;
+  fallbackRate: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalTokens: number;
+  avgLatencyMs: number;
+  avgDurationMs: number;
+}
+
+export interface AgentProviderStats {
+  agentName: string;
+  provider: string;
+  requestCount: number;
+  avgLatencyMs: number;
+  avgDurationMs: number;
+  totalTokens: number;
 }

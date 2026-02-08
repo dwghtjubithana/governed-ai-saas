@@ -32,37 +32,6 @@ async function main() {
     },
   });
 
-  const project = await prisma.project.upsert({
-    where: { id: 'demo-project' },
-    update: { name: 'Demo Project', intent: 'Seeded project intent' },
-    create: {
-      id: 'demo-project',
-      organizationId: organization.id,
-      name: 'Demo Project',
-      intent: 'Seeded project intent',
-      createdById: user.id,
-    },
-  });
-
-  await prisma.turn.create({
-    data: {
-      projectId: project.id,
-      turnNumber: 1,
-      phase: 0,
-      objective: 'Seeded turn objective',
-      agentName: 'single-agent',
-      status: 'completed',
-      createdById: user.id,
-      manifest: {
-        version: '0.1',
-        summary: 'Seeded turn manifest',
-        artifacts: [],
-      },
-      startedAt: new Date(),
-      completedAt: new Date(),
-      durationMs: 0,
-    },
-  });
 }
 
 main()

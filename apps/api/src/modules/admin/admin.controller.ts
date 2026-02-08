@@ -28,6 +28,14 @@ import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { ToggleUserStatusDto } from './dto/toggle-user-status.dto';
 import { UpdateAgentConfidenceDto } from './dto/update-agent-confidence.dto';
 import { StartImpersonationDto } from './dto/start-impersonation.dto';
+import { CreateUserDto } from './dto/create-user.dto';
+import { CreateOrganizationDto } from './dto/create-organization.dto';
+import { CreateTradingBrokerProfileDto } from './dto/create-trading-broker-profile.dto';
+import { CreateSportsBookmakerProfileDto } from './dto/create-sports-bookmaker-profile.dto';
+import { UpdateTradingBrokerProfileDto } from './dto/update-trading-broker-profile.dto';
+import { UpdateSportsBookmakerProfileDto } from './dto/update-sports-bookmaker-profile.dto';
+import { ToggleProfileActiveDto } from './dto/toggle-profile-active.dto';
+import { RollbackProfileVersionDto } from './dto/rollback-profile-version.dto';
 import {
   SuspendOrganizationDto,
   BanOrganizationDto,
@@ -87,6 +95,16 @@ export class AdminController {
     return this.adminService.listUsers(user, { page, limit, search });
   }
 
+  @Post('users')
+  @ApiOperation({ summary: 'Create a new user (admin only)' })
+  async createUser(
+    @Headers('authorization') authHeader: string,
+    @Body() dto: CreateUserDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.createUser(admin, dto);
+  }
+
   @Get('users/:id')
   @ApiOperation({ summary: 'Get detailed user information (admin only)' })
   async getUser(
@@ -136,6 +154,176 @@ export class AdminController {
   ) {
     const user = await this.authService.authenticate(authHeader);
     return this.adminService.listOrganizations(user, { page, limit, search });
+  }
+
+  @Post('organizations')
+  @ApiOperation({ summary: 'Create a new organization (admin only)' })
+  async createOrganization(
+    @Headers('authorization') authHeader: string,
+    @Body() dto: CreateOrganizationDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.createOrganization(admin, dto);
+  }
+
+  // ============================================================================
+  // Lane Profile Management
+  // ============================================================================
+
+  @Post('lanes/trading/profiles')
+  @ApiOperation({ summary: 'Create trading broker profile (admin only)' })
+  async createTradingBrokerProfile(
+    @Headers('authorization') authHeader: string,
+    @Body() dto: CreateTradingBrokerProfileDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.createTradingBrokerProfile(admin, dto);
+  }
+
+  @Get('lanes/trading/profiles')
+  @ApiOperation({ summary: 'List trading broker profiles (admin only)' })
+  @ApiQuery({ name: 'organizationId', required: true, type: String })
+  async listTradingBrokerProfiles(
+    @Headers('authorization') authHeader: string,
+    @Query('organizationId') organizationId: string,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.listTradingBrokerProfiles(admin, organizationId);
+  }
+
+  @Post('lanes/sports/profiles')
+  @ApiOperation({ summary: 'Create sports bookmaker profile (admin only)' })
+  async createSportsBookmakerProfile(
+    @Headers('authorization') authHeader: string,
+    @Body() dto: CreateSportsBookmakerProfileDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.createSportsBookmakerProfile(admin, dto);
+  }
+
+  @Get('lanes/sports/profiles')
+  @ApiOperation({ summary: 'List sports bookmaker profiles (admin only)' })
+  @ApiQuery({ name: 'organizationId', required: true, type: String })
+  async listSportsBookmakerProfiles(
+    @Headers('authorization') authHeader: string,
+    @Query('organizationId') organizationId: string,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.listSportsBookmakerProfiles(admin, organizationId);
+  }
+
+  @Put('lanes/trading/profiles/:id')
+  @ApiOperation({ summary: 'Update trading broker profile (admin only)' })
+  async updateTradingBrokerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+    @Body() dto: UpdateTradingBrokerProfileDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.updateTradingBrokerProfile(admin, profileId, dto);
+  }
+
+  @Patch('lanes/trading/profiles/:id/toggle-active')
+  @ApiOperation({ summary: 'Toggle trading broker profile active state (admin only)' })
+  async toggleTradingBrokerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+    @Body() dto: ToggleProfileActiveDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.toggleTradingBrokerProfile(admin, profileId, dto.active);
+  }
+
+  @Delete('lanes/trading/profiles/:id')
+  @ApiOperation({ summary: 'Delete trading broker profile (admin only)' })
+  async deleteTradingBrokerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.deleteTradingBrokerProfile(admin, profileId);
+  }
+
+  @Get('lanes/trading/profiles/:id/versions')
+  @ApiOperation({ summary: 'List trading broker profile versions (admin only)' })
+  async listTradingBrokerProfileVersions(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.listTradingBrokerProfileVersions(admin, profileId);
+  }
+
+  @Post('lanes/trading/profiles/:id/rollback')
+  @ApiOperation({ summary: 'Rollback trading broker profile to a prior version (admin only)' })
+  async rollbackTradingBrokerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+    @Body() dto: RollbackProfileVersionDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.rollbackTradingBrokerProfileVersion(
+      admin,
+      profileId,
+      dto.version,
+    );
+  }
+
+  @Put('lanes/sports/profiles/:id')
+  @ApiOperation({ summary: 'Update sports bookmaker profile (admin only)' })
+  async updateSportsBookmakerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+    @Body() dto: UpdateSportsBookmakerProfileDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.updateSportsBookmakerProfile(admin, profileId, dto);
+  }
+
+  @Patch('lanes/sports/profiles/:id/toggle-active')
+  @ApiOperation({ summary: 'Toggle sports bookmaker profile active state (admin only)' })
+  async toggleSportsBookmakerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+    @Body() dto: ToggleProfileActiveDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.toggleSportsBookmakerProfile(admin, profileId, dto.active);
+  }
+
+  @Delete('lanes/sports/profiles/:id')
+  @ApiOperation({ summary: 'Delete sports bookmaker profile (admin only)' })
+  async deleteSportsBookmakerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.deleteSportsBookmakerProfile(admin, profileId);
+  }
+
+  @Get('lanes/sports/profiles/:id/versions')
+  @ApiOperation({ summary: 'List sports bookmaker profile versions (admin only)' })
+  async listSportsBookmakerProfileVersions(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.listSportsBookmakerProfileVersions(admin, profileId);
+  }
+
+  @Post('lanes/sports/profiles/:id/rollback')
+  @ApiOperation({ summary: 'Rollback sports bookmaker profile to a prior version (admin only)' })
+  async rollbackSportsBookmakerProfile(
+    @Headers('authorization') authHeader: string,
+    @Param('id') profileId: string,
+    @Body() dto: RollbackProfileVersionDto,
+  ) {
+    const admin = await this.authService.authenticate(authHeader);
+    return this.adminService.rollbackSportsBookmakerProfileVersion(
+      admin,
+      profileId,
+      dto.version,
+    );
   }
 
   // ============================================================================
@@ -237,6 +425,17 @@ export class AdminController {
   async getLLMSettings(@Headers('authorization') authHeader: string) {
     const user = await this.authService.authenticate(authHeader);
     return this.adminService.getLLMSettings(user);
+  }
+
+  @Get('llm/provider-usage')
+  @ApiOperation({ summary: 'Get actual LLM provider usage stats (admin only)' })
+  @ApiQuery({ name: 'days', required: false, type: Number, description: 'Number of days to look back (default 7)' })
+  async getProviderUsage(
+    @Headers('authorization') authHeader: string,
+    @Query('days', new DefaultValuePipe(7), ParseIntPipe) days: number,
+  ) {
+    const user = await this.authService.authenticate(authHeader);
+    return this.adminService.getProviderUsageStats(user, days);
   }
 
   // ============================================================================
@@ -426,116 +625,6 @@ export class AdminController {
   }
 
   // ============================================================================
-  // Project & Workflow Administration
-  // ============================================================================
-
-  @Get('projects')
-  @ApiOperation({ summary: 'List all projects with pagination (admin only)' })
-  @ApiQuery({ name: 'page', required: false, type: Number })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
-  @ApiQuery({ name: 'search', required: false, type: String })
-  @ApiQuery({ name: 'status', required: false, type: String })
-  @ApiQuery({ name: 'organizationId', required: false, type: String })
-  async listProjects(
-    @Headers('authorization') authHeader: string,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
-    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
-    @Query('search') search?: string,
-    @Query('status') status?: string,
-    @Query('organizationId') organizationId?: string,
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.listProjects(admin, {
-      page,
-      limit,
-      search,
-      status,
-      organizationId,
-    });
-  }
-
-  @Get('projects/:id')
-  @ApiOperation({ summary: 'Get project details (admin only)' })
-  async getProjectDetails(
-    @Headers('authorization') authHeader: string,
-    @Param('id') projectId: string,
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.getProjectDetails(admin, projectId);
-  }
-
-  @Post('projects/:id/archive')
-  @ApiOperation({ summary: 'Archive a project (admin only)' })
-  async archiveProject(
-    @Headers('authorization') authHeader: string,
-    @Param('id') projectId: string,
-    @Body() body: { reason?: string },
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.archiveProject(admin, projectId, body.reason);
-  }
-
-  @Post('projects/:id/restore')
-  @ApiOperation({ summary: 'Restore an archived project (admin only)' })
-  async restoreProject(
-    @Headers('authorization') authHeader: string,
-    @Param('id') projectId: string,
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.restoreProject(admin, projectId);
-  }
-
-  @Get('workflows')
-  @ApiOperation({ summary: 'List all workflows with pagination (admin only)' })
-  @ApiQuery({ name: 'page', required: false, type: Number })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: ['active', 'completed', 'failed'],
-  })
-  @ApiQuery({ name: 'phase', required: false, type: String })
-  @ApiQuery({ name: 'projectId', required: false, type: String })
-  async listWorkflows(
-    @Headers('authorization') authHeader: string,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
-    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
-    @Query('status') status?: 'active' | 'completed' | 'failed',
-    @Query('phase') phase?: string,
-    @Query('projectId') projectId?: string,
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.listWorkflows(admin, {
-      page,
-      limit,
-      status,
-      phase,
-      projectId,
-    });
-  }
-
-  @Get('workflows/:id')
-  @ApiOperation({ summary: 'Get workflow details (admin only)' })
-  async getWorkflowDetails(
-    @Headers('authorization') authHeader: string,
-    @Param('id') workflowId: string,
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.getWorkflowDetails(admin, workflowId);
-  }
-
-  @Post('workflows/:id/cancel')
-  @ApiOperation({ summary: 'Force-cancel a workflow (admin only)' })
-  async cancelWorkflow(
-    @Headers('authorization') authHeader: string,
-    @Param('id') workflowId: string,
-    @Body() body: { reason?: string },
-  ) {
-    const admin = await this.authService.authenticate(authHeader);
-    return this.adminService.cancelWorkflow(admin, workflowId, body.reason);
-  }
-
-  // ============================================================================
   // Provider Key Management
   // ============================================================================
 
@@ -576,6 +665,30 @@ export class AdminController {
   ) {
     const user = await this.authService.authenticate(authHeader);
     return this.adminService.toggleProvider(user, provider, body.enabled);
+  }
+
+  @Get('provider-keys/health')
+  @ApiOperation({ summary: 'Get provider health status with warnings (admin only)' })
+  async getProviderHealthStatus(@Headers('authorization') authHeader: string) {
+    const user = await this.authService.authenticate(authHeader);
+    return this.adminService.getProviderHealthStatus(user);
+  }
+
+  @Post('provider-keys/migrate')
+  @ApiOperation({ summary: 'Migrate environment variable keys to database (super_admin only)' })
+  async migrateEnvKeysToDb(@Headers('authorization') authHeader: string) {
+    const user = await this.authService.authenticate(authHeader);
+    return this.adminService.migrateEnvKeysToDb(user);
+  }
+
+  @Post('provider-keys/:provider/test')
+  @ApiOperation({ summary: 'Test an LLM provider API key by making a minimal API call (admin only)' })
+  async testProviderKey(
+    @Headers('authorization') authHeader: string,
+    @Param('provider') provider: string,
+  ) {
+    const user = await this.authService.authenticate(authHeader);
+    return this.adminService.testProviderKey(user, provider);
   }
 
   // ============================================================================
@@ -622,5 +735,20 @@ export class AdminController {
   ) {
     const user = await this.authService.authenticate(authHeader);
     return this.adminService.updateLoadBalancerWeights(user, body);
+  }
+
+  // ============================================================================
+  // Provider Performance Analytics
+  // ============================================================================
+
+  @Get('provider-performance')
+  @ApiOperation({ summary: 'Get provider performance analytics - shows which AI performs best (admin only)' })
+  @ApiQuery({ name: 'days', required: false, type: Number, description: 'Number of days to analyze (default: 7)' })
+  async getProviderPerformance(
+    @Headers('authorization') authHeader: string,
+    @Query('days', new DefaultValuePipe(7), ParseIntPipe) days: number,
+  ) {
+    const user = await this.authService.authenticate(authHeader);
+    return this.adminService.getProviderPerformance(user, days);
   }
 }

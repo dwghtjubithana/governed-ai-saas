@@ -1,7 +1,5 @@
 import {
-  ForbiddenException,
   Injectable,
-  NotFoundException,
 } from '@nestjs/common';
 import {
   Feedback,
@@ -19,33 +17,9 @@ export class FeedbackService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(user: AuthUser, dto: CreateFeedbackDto): Promise<Feedback> {
-    const workflow = await this.prisma.workflow.findUnique({
-      where: { id: dto.workflowId },
-      include: {
-        project: {
-          include: {
-            organization: {
-              include: {
-                members: { where: { userId: user.id } },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!workflow) {
-      throw new NotFoundException('Workflow not found');
-    }
-
-    if (workflow.project.organization.members.length === 0) {
-      throw new ForbiddenException('Not authorized to provide feedback');
-    }
-
     const feedback = await this.prisma.feedback.create({
       data: {
         userId: user.id,
-        workflowId: dto.workflowId,
         rating: dto.rating,
         category: dto.category,
         comment: dto.comment,
@@ -53,54 +27,29 @@ export class FeedbackService {
       },
     });
 
-    await this.processRatingForLearning(
-      workflow.project.organizationId,
-      dto.workflowId,
-      dto.rating,
-      dto.category,
-      dto.comment,
-    );
+    // Get user's organization for learning
+    const membership = await this.prisma.organizationMember.findFirst({
+      where: { userId: user.id },
+      select: { organizationId: true },
+    });
+
+    if (membership) {
+      await this.processRatingForLearning(
+        membership.organizationId,
+        dto.rating,
+        dto.category,
+        dto.comment,
+      );
+    }
 
     return feedback;
   }
 
-  async getByWorkflow(user: AuthUser, workflowId: string): Promise<Feedback[]> {
-    const workflow = await this.prisma.workflow.findUnique({
-      where: { id: workflowId },
-      include: {
-        project: {
-          include: {
-            organization: {
-              include: {
-                members: { where: { userId: user.id } },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!workflow) {
-      throw new NotFoundException('Workflow not found');
-    }
-
-    if (workflow.project.organization.members.length === 0) {
-      throw new ForbiddenException('Not authorized to view feedback');
-    }
-
+  async getMyFeedback(user: AuthUser): Promise<Feedback[]> {
     return this.prisma.feedback.findMany({
-      where: { workflowId },
+      where: { userId: user.id },
       orderBy: { createdAt: 'desc' },
     });
-  }
-
-  async getAverageRating(workflowId: string): Promise<number | null> {
-    const result = await this.prisma.feedback.aggregate({
-      where: { workflowId },
-      _avg: { rating: true },
-    });
-
-    return result._avg.rating;
   }
 
   async getOrganizationStats(organizationId: string): Promise<{
@@ -108,12 +57,15 @@ export class FeedbackService {
     averageRating: number | null;
     categoryBreakdown: Record<string, number>;
   }> {
+    // Get feedback from users in this organization
+    const orgMembers = await this.prisma.organizationMember.findMany({
+      where: { organizationId },
+      select: { userId: true },
+    });
+    const memberIds = orgMembers.map((m) => m.userId);
+
     const feedbackList = await this.prisma.feedback.findMany({
-      where: {
-        workflow: {
-          project: { organizationId },
-        },
-      },
+      where: { userId: { in: memberIds } },
     });
 
     const totalFeedback = feedbackList.length;
@@ -137,7 +89,6 @@ export class FeedbackService {
 
   private async processRatingForLearning(
     organizationId: string,
-    workflowId: string,
     rating: number,
     category: string,
     comment?: string,
@@ -146,7 +97,6 @@ export class FeedbackService {
       await this.prisma.learning.create({
         data: {
           organizationId,
-          workflowId,
           category: LearningCategory.best_practice,
           content: `Positive feedback (${category}): ${comment}`,
           sourceType: LearningSource.feedback_positive,
@@ -157,73 +107,12 @@ export class FeedbackService {
       await this.prisma.learning.create({
         data: {
           organizationId,
-          workflowId,
           category: LearningCategory.anti_pattern,
           content: `Negative feedback (${category}): ${comment}`,
           sourceType: LearningSource.feedback_negative,
           confidence: 0.5 + (2 - rating) * 0.1,
         },
       });
-    }
-
-    await this.updateAgentConfidenceFromFeedback(workflowId, rating);
-  }
-
-  private async updateAgentConfidenceFromFeedback(
-    workflowId: string,
-    rating: number,
-  ): Promise<void> {
-    const workflow = await this.prisma.workflow.findUnique({
-      where: { id: workflowId },
-      include: {
-        project: {
-          include: {
-            turns: {
-              select: { agentName: true },
-              distinct: ['agentName'],
-            },
-          },
-        },
-      },
-    });
-
-    if (!workflow) return;
-
-    const agentNames = workflow.project.turns.map((t) => t.agentName);
-
-    for (const agentName of agentNames) {
-      const domain = workflow.type;
-      const existing = await this.prisma.agentConfidence.findUnique({
-        where: { agentName_domain: { agentName, domain } },
-      });
-
-      const isPositive = rating >= 4;
-      const confidenceAdjustment = isPositive ? 0.03 : -0.05;
-
-      if (existing) {
-        await this.prisma.agentConfidence.update({
-          where: { agentName_domain: { agentName, domain } },
-          data: {
-            confidence: Math.max(
-              0,
-              Math.min(1, existing.confidence + confidenceAdjustment),
-            ),
-            successCount: isPositive ? { increment: 1 } : existing.successCount,
-            failureCount: isPositive ? existing.failureCount : { increment: 1 },
-            updatedAt: new Date(),
-          },
-        });
-      } else {
-        await this.prisma.agentConfidence.create({
-          data: {
-            agentName,
-            domain,
-            confidence: Math.max(0, Math.min(1, 0.5 + confidenceAdjustment)),
-            successCount: isPositive ? 1 : 0,
-            failureCount: isPositive ? 0 : 1,
-          },
-        });
-      }
     }
   }
 }

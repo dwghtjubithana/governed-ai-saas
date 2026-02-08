@@ -4,6 +4,7 @@ import React from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { Sidebar } from "./Sidebar";
 import { SkeletonCard } from "./ui/Skeleton";
+import { AlertsBell } from "./AlertsBell";
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -41,6 +42,9 @@ export function AppLayout({ children }: AppLayoutProps) {
     <div className="min-h-screen">
       <Sidebar />
       <main className="main-content">
+        <div className="flex justify-end px-6 pt-4 pb-0">
+          <AlertsBell />
+        </div>
         {children}
       </main>
     </div>

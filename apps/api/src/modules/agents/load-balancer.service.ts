@@ -18,6 +18,36 @@ export interface LoadBalancerResult {
   reason: string;
 }
 
+/**
+ * Task types for intelligent provider routing.
+ * Each task type has different provider strengths.
+ */
+export type TaskType =
+  | 'code_generation'    // Writing code - Claude excels (72.7% SWE-bench)
+  | 'code_review'        // Reviewing code - Claude is thorough
+  | 'testing'            // Validating/testing - OpenAI for cross-verification
+  | 'creative'           // Creative/UI work - OpenAI is strong
+  | 'research'           // Research/factual - Gemini is fast and factual
+  | 'documentation'      // Writing docs - Gemini is good
+  | 'planning'           // Planning/architecture - Claude follows instructions well
+  | 'general';           // Default/unspecified
+
+/**
+ * Provider preferences per task type.
+ * Order matters: first = strongest for that task.
+ * When routing, we prefer providers earlier in the list if available and healthy.
+ */
+const TASK_PROVIDER_PREFERENCES: Record<TaskType, ProviderName[]> = {
+  code_generation: ['anthropic', 'openai', 'gemini'],  // Claude best for code quality
+  code_review: ['anthropic', 'openai', 'gemini'],      // Claude is thorough
+  testing: ['openai', 'anthropic', 'gemini'],          // OpenAI for cross-verification
+  creative: ['openai', 'anthropic', 'gemini'],         // OpenAI strong on creative
+  research: ['gemini', 'openai', 'anthropic'],         // Gemini fast and factual
+  documentation: ['gemini', 'anthropic', 'openai'],    // Gemini good for docs
+  planning: ['anthropic', 'openai', 'gemini'],         // Claude follows complex instructions
+  general: ['anthropic', 'openai', 'gemini'],          // Default to weights
+};
+
 @Injectable()
 export class LoadBalancerService implements OnModuleInit {
   private readonly logger = new Logger(LoadBalancerService.name);
@@ -29,21 +59,26 @@ export class LoadBalancerService implements OnModuleInit {
   private enabled: boolean;
 
   constructor(private readonly prisma: PrismaService) {
-    // Start with env var defaults; onModuleInit will check DB overrides
-    this.enabled = process.env.LLM_LOAD_BALANCE_ENABLED === 'true';
+    // Start with enabled by default; onModuleInit will check DB overrides
+    // Env var can disable it if explicitly set to 'false'
+    this.enabled = process.env.LLM_LOAD_BALANCE_ENABLED !== 'false';
 
+    // Optimized weights based on provider strengths:
+    // - Anthropic (50%): Best code quality, instruction following, JSON output
+    // - OpenAI (40%): Fast, reliable API, good for validation/testing roles
+    // - Gemini (10%): Cost buffer, adequate for simple tasks
     this.weights = [
       {
         provider: 'anthropic',
-        weight: parseInt(process.env.LB_WEIGHT_ANTHROPIC || '34', 10),
+        weight: parseInt(process.env.LB_WEIGHT_ANTHROPIC || '50', 10),
       },
       {
         provider: 'openai',
-        weight: parseInt(process.env.LB_WEIGHT_OPENAI || '33', 10),
+        weight: parseInt(process.env.LB_WEIGHT_OPENAI || '40', 10),
       },
       {
         provider: 'gemini',
-        weight: parseInt(process.env.LB_WEIGHT_GEMINI || '33', 10),
+        weight: parseInt(process.env.LB_WEIGHT_GEMINI || '10', 10),
       },
     ];
   }
@@ -78,13 +113,17 @@ export class LoadBalancerService implements OnModuleInit {
   }
 
   /**
-   * Select the best provider based on weighted round-robin, current utilization,
+   * Select the best provider based on task type, weighted round-robin, current utilization,
    * and runtime availability. Redistributes weight from unhealthy providers.
+   *
+   * Task-aware routing: When a task type is specified, we prefer providers that are
+   * strongest for that task type, while still respecting availability and rate limits.
    */
   selectProvider(
     preferredProvider: ProviderName,
     enabledProviders: ProviderName[],
     availability?: ProviderAvailability[],
+    taskType?: TaskType,
   ): LoadBalancerResult {
     if (!this.enabled) {
       return { provider: preferredProvider, reason: 'load_balancing_disabled' };
@@ -105,41 +144,124 @@ export class LoadBalancerService implements OnModuleInit {
       return { provider: effectiveWeights[0].provider, reason: 'only_candidate' };
     }
 
+    // Task-aware routing: If task type specified, check if the best provider for this task is available
+    if (taskType && taskType !== 'general') {
+      const taskPreference = TASK_PROVIDER_PREFERENCES[taskType];
+      const availMap = availability
+        ? new Map(availability.map((a) => [a.provider, a]))
+        : null;
+
+      // Find the best available provider for this task type
+      for (const preferred of taskPreference) {
+        // Check if this provider is enabled and has capacity
+        const weight = effectiveWeights.find((w) => w.provider === preferred);
+        if (!weight || weight.weight <= 0) continue;
+
+        // Check health score (must be at least 50% healthy to prefer for task)
+        const avail = availMap?.get(preferred);
+        const healthScore = avail?.healthScore ?? 1;
+        if (healthScore < 0.5) continue;
+
+        // This provider is available and healthy - use it for this task type
+        this.logger.log(
+          `Task-aware routing: ${taskType} → ${preferred} (task-optimal, health=${(healthScore * 100).toFixed(0)}%)`,
+        );
+        return {
+          provider: preferred,
+          reason: `task_optimal_${taskType}`,
+        };
+      }
+
+      // No task-optimal provider available at 50%+ health - fall through to weighted selection
+      this.logger.debug(
+        `Task-aware routing: no healthy provider for ${taskType}, falling back to weighted selection`,
+      );
+    }
+
     // Calculate utilization ratio for each provider using effective weights
     const now = Date.now();
     const oneMinuteAgo = now - 60000;
     const totalWeight = effectiveWeights.reduce((sum, w) => sum + w.weight, 0);
+    const totalRequests = this.getTotalRecentRequests(oneMinuteAgo);
 
-    let bestProvider: ProviderName = preferredProvider;
-    let lowestUtilization = Infinity;
+    // Calculate utilization for all candidates
+    const candidates: Array<{ provider: ProviderName; weight: number; utilization: number }> = [];
 
     for (const candidate of effectiveWeights) {
       if (candidate.weight <= 0) continue;
 
       const requests = this.getRecentRequests(candidate.provider, oneMinuteAgo);
       const expectedShare = candidate.weight / totalWeight;
-      const totalRequests = this.getTotalRecentRequests(oneMinuteAgo);
       const expectedRequests = Math.max(1, totalRequests * expectedShare);
       const utilization = requests / expectedRequests;
 
-      if (utilization < lowestUtilization) {
-        lowestUtilization = utilization;
-        bestProvider = candidate.provider;
-      }
+      candidates.push({
+        provider: candidate.provider,
+        weight: candidate.weight,
+        utilization,
+      });
     }
 
-    const reason =
-      bestProvider !== preferredProvider
-        ? `rebalanced_from_${preferredProvider}`
-        : 'preferred_has_capacity';
+    if (candidates.length === 0) {
+      return { provider: preferredProvider, reason: 'no_valid_candidates' };
+    }
+
+    // Find minimum utilization
+    const minUtilization = Math.min(...candidates.map((c) => c.utilization));
+
+    // Get all candidates with minimum utilization (or close to it - within 10%)
+    const threshold = minUtilization + 0.1;
+    const eligibleCandidates = candidates.filter((c) => c.utilization <= threshold);
+
+    let bestProvider: ProviderName;
+    let reason: string;
+
+    if (eligibleCandidates.length === 1) {
+      // Only one candidate with lowest utilization
+      bestProvider = eligibleCandidates[0].provider;
+      reason = bestProvider !== preferredProvider
+        ? `rebalanced_utilization_${eligibleCandidates[0].utilization.toFixed(2)}`
+        : 'preferred_lowest_utilization';
+    } else {
+      // Multiple candidates with similar utilization - use WEIGHTED RANDOM selection
+      // This ensures proper distribution based on configured weights
+      const eligibleTotalWeight = eligibleCandidates.reduce((sum, c) => sum + c.weight, 0);
+      const random = Math.random() * eligibleTotalWeight;
+
+      let cumulative = 0;
+      bestProvider = eligibleCandidates[0].provider; // Fallback
+      for (const candidate of eligibleCandidates) {
+        cumulative += candidate.weight;
+        if (random < cumulative) {
+          bestProvider = candidate.provider;
+          break;
+        }
+      }
+
+      reason = bestProvider !== preferredProvider
+        ? `weighted_random_from_${eligibleCandidates.length}_candidates`
+        : 'weighted_random_preferred';
+
+      this.logger.debug(
+        `Load balancer: ${eligibleCandidates.length} providers with similar utilization, selected ${bestProvider} by weighted random`,
+      );
+    }
 
     if (bestProvider !== preferredProvider) {
       this.logger.log(
-        `Load balancer: routing from ${preferredProvider} to ${bestProvider} (utilization ratio: ${lowestUtilization.toFixed(2)})`,
+        `Load balancer: routing from ${preferredProvider} to ${bestProvider} (reason: ${reason})`,
       );
     }
 
     return { provider: bestProvider, reason };
+  }
+
+  /**
+   * Get the preferred provider order for a given task type.
+   * Useful for admin UI to show task-provider mappings.
+   */
+  getTaskPreferences(): Record<TaskType, ProviderName[]> {
+    return { ...TASK_PROVIDER_PREFERENCES };
   }
 
   /**
